@@ -18,6 +18,10 @@ done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 work="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR="$work/target"
+# The cases match text the gate prints. CI sets CARGO_TERM_COLOR=always, and
+# cargo audit then puts escape codes inside "Warning:   yanked", so a case's
+# result would depend on the caller. Plain output makes it the same anywhere.
+export CARGO_TERM_COLOR=never
 
 # git exports GIT_INDEX_FILE, the author, and in a linked worktree GIT_DIR, to
 # a hook. Run from one, the git commands below would act on the repository
