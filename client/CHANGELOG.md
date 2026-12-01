@@ -2,6 +2,14 @@
 
 All notable changes to the OpenSIPS Routing Script extension.
 
+## [0.28.6] — 2026-12-01
+
+### Changed
+
+- **No behavior change: a release of the current source.**
+  - Effect: the server and the extension behave exactly as 0.28.5 did;
+    only the project's CI checks changed.
+
 ## [0.28.5] — 2026-11-24
 
 ### Changed
