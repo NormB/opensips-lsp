@@ -18,6 +18,10 @@ done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 work="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR="$work/target"
+# The cases match text the gate prints. CI sets CARGO_TERM_COLOR=always, and
+# cargo audit then puts escape codes inside "Warning:   yanked", so a case's
+# result would depend on the caller. Plain output makes it the same anywhere.
+export CARGO_TERM_COLOR=never
 
 # git exports GIT_INDEX_FILE, the author, and in a linked worktree GIT_DIR, to
 # a hook. Run from one, the git commands below would act on the repository
@@ -349,6 +353,27 @@ rm -rf client/node_modules
 echo i >notes.txt && git add notes.txt && quick -m "Add a note"
 push refuse "client dependencies not installed"
 mkdir -p client/node_modules
+
+# A crate version yanked from crates.io, in either lock file, refuses the
+# push: scripts/gate.sh audit runs cargo audit --deny warnings over
+# Cargo.lock and fuzz/Cargo.lock. cargo audit reports a yank as a warning, so
+# without --deny warnings it passes the first case, and a gate that audits
+# only Cargo.lock passes the second. autocfg 0.1.3 is a version crates.io
+# lists as yanked (checked 2026-11-27); cargo keeps a yanked version only
+# when a lock file already holds it, so the lock file is written here.
+# plant_yanked <manifest directory> <package> <version>
+plant_yanked() {
+  printf '\n[dependencies]\nautocfg = "=0.1.3"\n' >>"$1/Cargo.toml"
+  printf '%s\n' 'version = 4' '' '[[package]]' 'name = "autocfg"' 'version = "0.1.3"' \
+    'source = "registry+https://github.com/rust-lang/crates.io-index"' \
+    'checksum = "dfb37ca32a3d9d88f18d08bac8d28368b8ee1f14f8b08eb62999c51720035b55"' '' \
+    '[[package]]' "name = \"$2\"" "version = \"$3\"" 'dependencies = [' ' "autocfg",' ']' >"$1/Cargo.lock"
+  git add "$1/Cargo.toml" "$1/Cargo.lock"
+}
+plant_yanked . hook-fixture 0.1.0 && quick -m "Depend on a yanked version"
+push refuse "a yanked crate version in Cargo.lock" "Warning:   yanked"
+plant_yanked fuzz hook-fixture-fuzz 0.0.0 && quick -m "Fuzz with a yanked version"
+push refuse "a yanked crate version in fuzz/Cargo.lock" "Warning:   yanked"
 
 # A branch that exists on the remote and has merged the remote's main. The
 # commits main brought are the remote's own: on GitHub a squash merge is

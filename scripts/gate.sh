@@ -6,7 +6,11 @@
 #                            packages with warnings as errors, and every test
 #   scripts/gate.sh push     rustdoc with warnings as errors, the MSRV build,
 #                            the VS Code client's compile and tests, and
-#                            cargo audit
+#                            the audit below
+#   scripts/gate.sh audit    cargo audit --deny warnings over Cargo.lock and
+#                            fuzz/Cargo.lock: a known vulnerability, an
+#                            unmaintained crate or a version yanked from
+#                            crates.io fails it; CI's audit job runs this
 #
 # The lints come from the [lints] tables in Cargo.toml and fuzz/Cargo.toml,
 # so clippy here and in CI denies the same ones.
@@ -72,14 +76,23 @@ push_gate() {
   # The behavior suites load the compiled client, so compile first.
   step "client compile" npm --prefix client run --silent compile
   step "client tests" npm --prefix client test --silent
+  audit_gate
+}
+
+# cargo audit reports a yanked version as a warning, so --deny warnings is
+# what refuses one. fuzz/Cargo.lock is a lock file of its own: a crate only
+# the fuzz package depends on is in no other.
+audit_gate() {
   step "cargo audit" cargo audit --deny warnings --quiet
+  step "cargo audit (fuzz/Cargo.lock)" cargo audit --deny warnings --quiet --file fuzz/Cargo.lock
 }
 
 case "${1:-}" in
   commit) commit_gate ;;
   push) push_gate ;;
+  audit) audit_gate ;;
   *)
-    echo "usage: scripts/gate.sh commit|push" >&2
+    echo "usage: scripts/gate.sh commit|push|audit" >&2
     exit 2
     ;;
 esac

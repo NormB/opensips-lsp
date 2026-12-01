@@ -138,10 +138,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # dependabot opens PRs; it does not fail a build.  A dependency
       # that grows an advisory between bumps should stop the line here
-      # rather than wait to be noticed.
+      # rather than wait to be noticed.  scripts/gate.sh audit is the rule
+      # the pre-push hook runs too: cargo audit --deny warnings over
+      # Cargo.lock and fuzz/Cargo.lock, so a version yanked from crates.io
+      # fails, not only a vulnerability.
       - name: install cargo-audit
         run: cargo install cargo-audit --locked
-      - run: cargo audit --deny warnings
+      - run: scripts/gate.sh audit
 
   msrv:
     name: MSRV (rust-version in Cargo.toml)
