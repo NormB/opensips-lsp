@@ -2,17 +2,18 @@
 //! minimatch pattern-amplification advisory.
 //!
 //! OSV lists one affected range for the npm package minimatch:
-//! introduced 0, fixed 11.0.1. The client resolves minimatch 10.2.6
-//! through vscode-languageclient 11.0.0, and no vscode-languageclient
-//! release accepts minimatch 11 (upstream issue
-//! microsoft/vscode-languageserver-node#1938). An npm override to 11
-//! is not possible either: minimatch 11 removed `Minimatch#makeRe()`,
-//! which vscode-languageclient calls when it registers a file-operation
-//! glob, so the override silently disables `workspace/willRenameFiles`.
+//! introduced 0, fixed 11.0.1. The client resolves minimatch 11.0.9
+//! through vscode-languageclient 12.0.0, so no ignore entry is needed
+//! and `client/osv-scanner.toml` holds none.
 //!
-//! The project is not affected, and `client/osv-scanner.toml` records
-//! that as an ignore entry, which Scorecard's Vulnerabilities check and
-//! osv-scanner both read. The reason holds only while:
+//! Until vscode-languageclient 12.0.0 the client resolved minimatch
+//! 10.2.6 through vscode-languageclient 11, which called
+//! `Minimatch#makeRe()`, removed in minimatch 11 (upstream issue
+//! microsoft/vscode-languageserver-node#1938). The project was not
+//! affected, and `client/osv-scanner.toml` recorded that as an ignore
+//! entry, which Scorecard's Vulnerabilities check and osv-scanner both
+//! read. If an affected minimatch comes back, such an entry is required
+//! again, and its reason holds only while:
 //!
 //! * vscode-languageclient is the only package that depends on
 //!   minimatch, because its call sites are the ones that were read;
@@ -947,7 +948,9 @@ fn every_lockfile_is_fixed_or_carries_a_justified_exception() {
 }
 
 /// The patterns vscode-languageclient hands to minimatch are all
-/// constants, which is what the ignore entry's reason claims.
+/// constants, which is what an ignore entry's reason would claim.
+/// vscode-languageclient 12 also refuses to register an empty or
+/// comment file-operation glob, which a constant cannot become.
 #[test]
 fn every_pattern_that_reaches_minimatch_is_a_constant() {
     let files = tracked_files();
