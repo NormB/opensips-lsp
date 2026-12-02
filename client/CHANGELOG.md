@@ -2,6 +2,17 @@
 
 All notable changes to the OpenSIPS Routing Script extension.
 
+## [0.28.7] — 2026-12-02
+
+### Changed
+
+- **The extension uses vscode-languageclient 12; no feature changes.**
+  - Effect: the extension now bundles minimatch 11.0.10, which
+    GHSA-g3hv-75wg-m249 does not cover.
+  - Docs: [Advisories that do not affect this project](https://github.com/NormB/opensips-lsp/blob/main/SECURITY.md#advisories-that-do-not-affect-this-project).
+- **The server is built with pin-project-lite 0.2.19; no behavior change.**
+  - Was: 0.2.17, which crates.io yanked for a soundness bug.
+
 ## [0.28.6] — 2026-12-01
 
 ### Changed
