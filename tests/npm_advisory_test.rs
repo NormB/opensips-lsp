@@ -1,10 +1,11 @@
-//! Dependency gate for GHSA-g3hv-75wg-m249 (CVE-2026-118764), the
-//! minimatch pattern-amplification advisory.
+//! Dependency gate for the minimatch advisories in [`ADVISORIES`]:
+//! GHSA-g3hv-75wg-m249 (CVE-2026-118764, pattern amplification; every
+//! release before 11.0.1) and GHSA-c859-jr93-m5j4 (`minimatch.escape()`;
+//! 7.4.0 through 11.0.7, fixed in 11.0.8).
 //!
-//! OSV lists one affected range for the npm package minimatch:
-//! introduced 0, fixed 11.0.1. The client resolves minimatch 11.0.9
-//! through vscode-languageclient 12.0.0, so no ignore entry is needed
-//! and `client/osv-scanner.toml` holds none.
+//! The client resolves minimatch 11.0.10 through vscode-languageclient
+//! 12.0.0, which neither advisory covers, so no ignore entry is needed
+//! and `client/osv-scanner.toml` does not exist.
 //!
 //! Until vscode-languageclient 12.0.0 the client resolved minimatch
 //! 10.2.6 through vscode-languageclient 11, which called
@@ -22,10 +23,12 @@
 //!   globs are string literals, and the server registers no capability
 //!   dynamically except file watching, which VS Code matches itself.
 //!
-//! This file checks those conditions, that the ignore entry has a
-//! reason and has not expired, that no lockfile resolves an affected
-//! minimatch without such an entry, and that the entry is removed once
-//! minimatch is fixed.
+//! This file checks those conditions and, for each advisory, that an
+//! ignore entry has a reason and has not expired, that no lockfile
+//! resolves an affected minimatch without such an entry, and that the
+//! entry is removed once minimatch is fixed. The rule tests use
+//! [`FIXTURE_ADVISORY`], so adding an advisory to [`ADVISORIES`]
+//! changes only what the repository is checked against.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,11 +36,38 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use syn::visit::Visit;
 
-/// The advisory this file is about.
-const ADVISORY: &str = "GHSA-g3hv-75wg-m249";
+/// A minimatch advisory and the first release it does not cover.
+struct Advisory {
+    id: &'static str,
+    fixed: (u64, u64, u64),
+}
 
-/// The first minimatch release the advisory does not cover.
-const FIXED: (u64, u64, u64) = (11, 0, 1);
+/// The minimatch advisories the repository's lockfiles are checked
+/// against.
+const ADVISORIES: &[Advisory] = &[
+    // pattern amplification in firstPhasePreProcess(): every release
+    // before 11.0.1 (https://osv.dev/GHSA-g3hv-75wg-m249)
+    Advisory {
+        id: "GHSA-g3hv-75wg-m249",
+        fixed: (11, 0, 1),
+    },
+    // minimatch.escape() output that matches more or less than the
+    // literal input: 7.4.0 through 11.0.7
+    // (https://osv.dev/GHSA-c859-jr93-m5j4). Releases before 7.4.0 have
+    // no escape() and are covered by the entry above.
+    Advisory {
+        id: "GHSA-c859-jr93-m5j4",
+        fixed: (11, 0, 8),
+    },
+];
+
+/// The advisory the rule tests use. They carry their own, so a change
+/// to [`ADVISORIES`] changes what the repository is checked against,
+/// not what the rules are shown to do.
+const FIXTURE_ADVISORY: Advisory = Advisory {
+    id: "GHSA-g3hv-75wg-m249",
+    fixed: (11, 0, 1),
+};
 
 /// The one package whose use of minimatch the ignore entry's reason
 /// covers.
@@ -53,13 +83,13 @@ const ALLOWED_DYNAMIC_METHOD: &str = "workspace/didChangeWatchedFiles";
 // ---------------------------------------------------------------------
 
 /// Whether `version` (a semver string from a lockfile) is below
-/// [`FIXED`], and so covered by the advisory.
+/// `fixed`, and so covered by the advisory fixed there.
 ///
 /// A prerelease sorts below its release, so `11.0.1-rc.1` is covered.
 /// Build metadata (`+...`) does not change the order. A version that
 /// does not parse is reported as covered: an entry this gate cannot
 /// read must not pass it.
-fn is_covered(version: &str) -> bool {
+fn is_covered(version: &str, fixed: (u64, u64, u64)) -> bool {
     let core_and_pre = version.split('+').next().unwrap_or(version);
     let (core, pre) = match core_and_pre.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
@@ -71,7 +101,7 @@ fn is_covered(version: &str) -> bool {
         _ => return true,
     };
     let release = (major, minor, patch);
-    release < FIXED || (release == FIXED && pre.is_some())
+    release < fixed || (release == fixed && pre.is_some())
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date.
@@ -204,20 +234,21 @@ fn parse_ignores(text: &str) -> Result<Vec<IgnoreEntry>, String> {
     Ok(entries)
 }
 
-/// The problems with the ignore entries for [`ADVISORY`] on `today`:
+/// The problems with the ignore entries for `advisory` on `today`:
 /// a missing or empty reason, a missing, unreadable or passed
 /// `ignoreUntil`.
-fn entry_problems(entries: &[IgnoreEntry], today: i64) -> Vec<String> {
+fn entry_problems(entries: &[IgnoreEntry], advisory: &Advisory, today: i64) -> Vec<String> {
+    let id = advisory.id;
     let mut problems = Vec::new();
-    for entry in entries.iter().filter(|e| e.id.as_deref() == Some(ADVISORY)) {
+    for entry in entries.iter().filter(|e| e.id.as_deref() == Some(id)) {
         if entry.reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
-            problems.push(format!("{ADVISORY}: the ignore entry gives no reason"));
+            problems.push(format!("{id}: the ignore entry gives no reason"));
         }
         match entry.ignore_until.as_deref().map(parse_date) {
-            None => problems.push(format!("{ADVISORY}: the ignore entry has no ignoreUntil")),
-            Some(None) => problems.push(format!("{ADVISORY}: ignoreUntil is not a date")),
+            None => problems.push(format!("{id}: the ignore entry has no ignoreUntil")),
+            Some(None) => problems.push(format!("{id}: ignoreUntil is not a date")),
             Some(Some(until)) if !is_in_force(until, today) => problems.push(format!(
-                "{ADVISORY}: ignoreUntil {} has passed; read the reason again, \
+                "{id}: ignoreUntil {} has passed; read the reason again, \
                  then fix minimatch or renew the entry",
                 entry.ignore_until.as_deref().unwrap_or("")
             )),
@@ -227,8 +258,8 @@ fn entry_problems(entries: &[IgnoreEntry], today: i64) -> Vec<String> {
     problems
 }
 
-fn ignores(entries: &[IgnoreEntry]) -> bool {
-    entries.iter().any(|e| e.id.as_deref() == Some(ADVISORY))
+fn ignores(entries: &[IgnoreEntry], id: &str) -> bool {
+    entries.iter().any(|e| e.id.as_deref() == Some(id))
 }
 
 // ---------------------------------------------------------------------
@@ -280,11 +311,12 @@ fn nested_minimatch(deps: &serde_json::Value, prefix: &str, found: &mut Vec<(Str
     }
 }
 
-/// The covered entries among [`resolved_minimatch`]'s results.
-fn covered_minimatch(lock: &serde_json::Value) -> Vec<(String, String)> {
+/// The entries among [`resolved_minimatch`]'s results that an advisory
+/// fixed in `fixed` covers.
+fn covered_minimatch(lock: &serde_json::Value, fixed: (u64, u64, u64)) -> Vec<(String, String)> {
     resolved_minimatch(lock)
         .into_iter()
-        .filter(|(_, version)| is_covered(version))
+        .filter(|(_, version)| is_covered(version, fixed))
         .collect()
 }
 
@@ -319,21 +351,29 @@ fn minimatch_consumers(lock: &serde_json::Value) -> Vec<String> {
     found
 }
 
-/// What is wrong with one lockfile and the ignore entries beside it.
-fn lockfile_problems(lock: &serde_json::Value, entries: &[IgnoreEntry]) -> Vec<String> {
-    let covered = covered_minimatch(lock);
+/// What is wrong with one lockfile and the ignore entries beside it,
+/// for one advisory.
+fn lockfile_problems(
+    lock: &serde_json::Value,
+    entries: &[IgnoreEntry],
+    advisory: &Advisory,
+) -> Vec<String> {
+    let id = advisory.id;
+    let (major, minor, patch) = advisory.fixed;
+    let covered = covered_minimatch(lock, advisory.fixed);
     let mut problems = Vec::new();
     if covered.is_empty() {
-        if ignores(entries) {
+        if ignores(entries, id) {
             problems.push(format!(
-                "no minimatch here is below 11.0.1 any more; remove the {ADVISORY} ignore entry"
+                "no minimatch here is below {major}.{minor}.{patch} any more; \
+                 remove the {id} ignore entry"
             ));
         }
         return problems;
     }
-    if !ignores(entries) {
+    if !ignores(entries, id) {
         problems.push(format!(
-            "{ADVISORY} covers {covered:?} and no ignore entry beside the lockfile says why \
+            "{id} covers {covered:?} and no ignore entry beside the lockfile says why \
              this project is not affected"
         ));
     }
@@ -346,10 +386,27 @@ fn lockfile_problems(lock: &serde_json::Value, entries: &[IgnoreEntry]) -> Vec<S
         .collect();
     if !others.is_empty() {
         problems.push(format!(
-            "{others:?} depend on minimatch; the {ADVISORY} reason covers only {READ_CONSUMER}"
+            "{others:?} depend on minimatch; the {id} reason covers only {READ_CONSUMER}"
         ));
     }
     problems
+}
+
+/// Everything the repository's lockfile check refuses in one lockfile
+/// and the ignore entries beside it, on `today`.
+fn repository_problems(
+    lock: &serde_json::Value,
+    entries: &[IgnoreEntry],
+    today: i64,
+) -> Vec<String> {
+    ADVISORIES
+        .iter()
+        .flat_map(|advisory| {
+            lockfile_problems(lock, entries, advisory)
+                .into_iter()
+                .chain(entry_problems(entries, advisory, today))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------
@@ -507,14 +564,15 @@ fn source_problems(sources: &PatternSources) -> Vec<String> {
     }
     for text in &sources.document_filters {
         problems.push(format!(
-            "{text}: a document filter's pattern reaches minimatch; read it against {ADVISORY}"
+            "{text}: a document filter's pattern reaches minimatch; read it against every \
+             minimatch advisory"
         ));
     }
     for (method, text) in &sources.registrations {
         if method.as_deref() != Some(ALLOWED_DYNAMIC_METHOD) {
             problems.push(format!(
                 "{text}: method {method:?} is registered dynamically; its options may carry a \
-                 pattern that reaches minimatch, which the {ADVISORY} reason does not cover"
+                 pattern that reaches minimatch, which no minimatch ignore reason covers"
             ));
         }
     }
@@ -601,21 +659,30 @@ fn read_ignores(dir: &Path) -> Vec<IgnoreEntry> {
 #[test]
 fn versions_below_the_fixed_release_are_covered() {
     for version in ["0.0.1", "3.1.2", "9.0.9", "10.2.6", "11.0.0", "11.0.1-rc.1"] {
-        assert!(is_covered(version), "{version} is below 11.0.1");
+        assert!(
+            is_covered(version, FIXTURE_ADVISORY.fixed),
+            "{version} is below 11.0.1"
+        );
     }
 }
 
 #[test]
 fn the_fixed_release_and_later_are_not_covered() {
     for version in ["11.0.1", "11.0.1+build.5", "11.0.4", "11.1.0", "12.0.0"] {
-        assert!(!is_covered(version), "{version} is not below 11.0.1");
+        assert!(
+            !is_covered(version, FIXTURE_ADVISORY.fixed),
+            "{version} is not below 11.0.1"
+        );
     }
 }
 
 #[test]
 fn an_unreadable_version_is_treated_as_covered() {
     for version in ["", "latest", "11.0", "11.x.1"] {
-        assert!(is_covered(version), "{version:?} must not pass the gate");
+        assert!(
+            is_covered(version, FIXTURE_ADVISORY.fixed),
+            "{version:?} must not pass the gate"
+        );
     }
 }
 
@@ -663,7 +730,7 @@ fn a_covered_copy_is_found_in_every_lockfile_layout() {
         }
     });
     assert_eq!(
-        covered_minimatch(&flat),
+        covered_minimatch(&flat, FIXTURE_ADVISORY.fixed),
         vec![
             (
                 "node_modules/glob/node_modules/minimatch".to_string(),
@@ -685,7 +752,7 @@ fn a_covered_copy_is_found_in_every_lockfile_layout() {
         }
     });
     assert_eq!(
-        covered_minimatch(&nested),
+        covered_minimatch(&nested, FIXTURE_ADVISORY.fixed),
         vec![
             (
                 "dependencies/glob/dependencies/minimatch".to_string(),
@@ -722,31 +789,42 @@ fn affected_lock(extra: serde_json::Value) -> serde_json::Value {
 #[test]
 fn an_affected_minimatch_needs_an_ignore_entry() {
     let lock = affected_lock(serde_json::json!({}));
-    let problems = lockfile_problems(&lock, &[]);
+    let problems = lockfile_problems(&lock, &[], &FIXTURE_ADVISORY);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("no ignore entry"), "{problems:?}");
 
     let other = [entry("GHSA-0000-0000-0000", Some("2099-01-01"), Some("x"))];
-    assert_eq!(lockfile_problems(&lock, &other).len(), 1);
+    assert_eq!(lockfile_problems(&lock, &other, &FIXTURE_ADVISORY).len(), 1);
 
-    let ok = [entry(ADVISORY, Some("2099-01-01"), Some("not reachable"))];
-    assert_eq!(lockfile_problems(&lock, &ok), Vec::<String>::new());
+    let ok = [entry(
+        FIXTURE_ADVISORY.id,
+        Some("2099-01-01"),
+        Some("not reachable"),
+    )];
+    assert_eq!(
+        lockfile_problems(&lock, &ok, &FIXTURE_ADVISORY),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
 fn another_minimatch_consumer_voids_the_exception() {
-    let ok = [entry(ADVISORY, Some("2099-01-01"), Some("not reachable"))];
+    let ok = [entry(
+        FIXTURE_ADVISORY.id,
+        Some("2099-01-01"),
+        Some("not reachable"),
+    )];
     let glob = affected_lock(serde_json::json!({
         "node_modules/glob": { "version": "10.0.0", "dependencies": { "minimatch": "^9.0.0" } }
     }));
-    let problems = lockfile_problems(&glob, &ok);
+    let problems = lockfile_problems(&glob, &ok, &FIXTURE_ADVISORY);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("node_modules/glob"), "{problems:?}");
 
     let alias = affected_lock(serde_json::json!({
         "": { "name": "app", "devDependencies": { "mm": "npm:minimatch@^10.0.0" } }
     }));
-    let problems = lockfile_problems(&alias, &ok);
+    let problems = lockfile_problems(&alias, &ok, &FIXTURE_ADVISORY);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("[\"\"]"), "{problems:?}");
 }
@@ -757,40 +835,60 @@ fn a_fixed_minimatch_makes_the_ignore_entry_stale() {
         "lockfileVersion": 3,
         "packages": { "node_modules/minimatch": { "version": "11.0.1" } }
     });
-    let ok = [entry(ADVISORY, Some("2099-01-01"), Some("not reachable"))];
-    let problems = lockfile_problems(&fixed, &ok);
+    let ok = [entry(
+        FIXTURE_ADVISORY.id,
+        Some("2099-01-01"),
+        Some("not reachable"),
+    )];
+    let problems = lockfile_problems(&fixed, &ok, &FIXTURE_ADVISORY);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("remove the"), "{problems:?}");
-    assert_eq!(lockfile_problems(&fixed, &[]), Vec::<String>::new());
+    assert_eq!(
+        lockfile_problems(&fixed, &[], &FIXTURE_ADVISORY),
+        Vec::<String>::new()
+    );
 
     let none = serde_json::json!({
         "lockfileVersion": 3,
         "packages": { "node_modules/semver": { "version": "7.8.5" } }
     });
-    assert_eq!(lockfile_problems(&none, &ok).len(), 1);
+    assert_eq!(lockfile_problems(&none, &ok, &FIXTURE_ADVISORY).len(), 1);
 }
 
 #[test]
 fn an_entry_without_a_reason_or_past_its_date_is_refused() {
     let today = parse_date("2026-11-03").unwrap();
     assert_eq!(
-        entry_problems(&[entry(ADVISORY, Some("2027-02-01"), Some("why"))], today),
+        entry_problems(
+            &[entry(FIXTURE_ADVISORY.id, Some("2027-02-01"), Some("why"))],
+            &FIXTURE_ADVISORY,
+            today
+        ),
         Vec::<String>::new()
     );
     for (e, want) in [
-        (entry(ADVISORY, Some("2027-02-01"), None), "no reason"),
-        (entry(ADVISORY, Some("2027-02-01"), Some("  ")), "no reason"),
-        (entry(ADVISORY, None, Some("why")), "no ignoreUntil"),
         (
-            entry(ADVISORY, Some("2026-11-03"), Some("why")),
+            entry(FIXTURE_ADVISORY.id, Some("2027-02-01"), None),
+            "no reason",
+        ),
+        (
+            entry(FIXTURE_ADVISORY.id, Some("2027-02-01"), Some("  ")),
+            "no reason",
+        ),
+        (
+            entry(FIXTURE_ADVISORY.id, None, Some("why")),
+            "no ignoreUntil",
+        ),
+        (
+            entry(FIXTURE_ADVISORY.id, Some("2026-11-03"), Some("why")),
             "has passed",
         ),
         (
-            entry(ADVISORY, Some("2026-01-01"), Some("why")),
+            entry(FIXTURE_ADVISORY.id, Some("2026-01-01"), Some("why")),
             "has passed",
         ),
     ] {
-        let problems = entry_problems(&[e], today);
+        let problems = entry_problems(&[e], &FIXTURE_ADVISORY, today);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains(want), "{problems:?} lacks {want}");
     }
@@ -802,7 +900,11 @@ fn the_ignore_file_reader_accepts_only_what_it_understands() {
                 ignoreUntil = 2027-02-01\nreason = \"\"\"\n  one\n  two\n\"\"\"\n";
     assert_eq!(
         parse_ignores(text),
-        Ok(vec![entry(ADVISORY, Some("2027-02-01"), Some("one\ntwo"))])
+        Ok(vec![entry(
+            FIXTURE_ADVISORY.id,
+            Some("2027-02-01"),
+            Some("one\ntwo")
+        )])
     );
     for bad in [
         "id = \"x\"\n",
@@ -882,6 +984,48 @@ fn document_selectors_are_read_whole() {
 // The gate, on the repository as committed
 // ---------------------------------------------------------------------
 
+/// The repository's check knows every minimatch advisory the client
+/// could meet, not only GHSA-g3hv-75wg-m249: GHSA-c859-jr93-m5j4
+/// (`minimatch.escape()`) covers 7.4.0 through 11.0.7, which
+/// GHSA-g3hv-75wg-m249 (fixed in 11.0.1) does not reach above 11.0.0.
+#[test]
+fn the_repository_check_refuses_every_advised_minimatch() {
+    let today = parse_date("2026-12-02").unwrap();
+    let lock = |version: &str| {
+        serde_json::json!({
+            "lockfileVersion": 3,
+            "packages": {
+                "": { "name": "app", "dependencies": { "vscode-languageclient": "^12.0.0" } },
+                "node_modules/vscode-languageclient": {
+                    "version": "12.0.0",
+                    "dependencies": { "minimatch": "^11.0.0" }
+                },
+                "node_modules/minimatch": { "version": version }
+            }
+        })
+    };
+    for (version, advisory) in [
+        ("10.2.6", "GHSA-g3hv-75wg-m249"),
+        ("10.2.6", "GHSA-c859-jr93-m5j4"),
+        ("11.0.1", "GHSA-c859-jr93-m5j4"),
+        ("11.0.7", "GHSA-c859-jr93-m5j4"),
+        ("11.0.8-rc.1", "GHSA-c859-jr93-m5j4"),
+    ] {
+        let problems = repository_problems(&lock(version), &[], today);
+        assert!(
+            problems.iter().any(|p| p.contains(advisory)),
+            "minimatch {version} must be refused for {advisory}: {problems:?}"
+        );
+    }
+    for version in ["11.0.8", "11.0.10", "12.0.0"] {
+        assert_eq!(
+            repository_problems(&lock(version), &[], today),
+            Vec::<String>::new(),
+            "minimatch {version} is covered by no advisory"
+        );
+    }
+}
+
 /// Every tracked npm lockfile either resolves no minimatch the advisory
 /// covers, or sits beside an osv-scanner.toml ignore entry whose
 /// conditions hold; and no ignore entry outlives the vulnerable copy.
@@ -928,10 +1072,7 @@ fn every_lockfile_is_fixed_or_carries_a_justified_exception() {
             lockfile.display()
         );
         let entries = read_ignores(lockfile.parent().unwrap());
-        for p in lockfile_problems(&lock, &entries)
-            .into_iter()
-            .chain(entry_problems(&entries, today()))
-        {
+        for p in repository_problems(&lock, &entries, today()) {
             problems.push(format!("{}: {p}", lockfile.display()));
         }
     }

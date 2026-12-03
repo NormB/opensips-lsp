@@ -52,13 +52,16 @@ None at present.
 pattern amplification) was listed here while the VS Code extension
 resolved minimatch 10.2.6 through vscode-languageclient 11. The
 extension now uses vscode-languageclient 12.0.0, which resolves
-minimatch 11.0.9, a release the advisory does not cover, so the ignore
-entry in `client/osv-scanner.toml` is gone.
+minimatch 11.0.10. Neither that advisory nor
+[GHSA-c859-jr93-m5j4](https://osv.dev/GHSA-c859-jr93-m5j4)
+(`minimatch.escape()`, fixed in 11.0.8) covers that release, so the
+ignore entry in `client/osv-scanner.toml` is gone.
 
-`tests/npm_advisory_test.rs` fails if a lockfile resolves an affected
-minimatch again without an ignore entry that gives a reason and an end
-date, when another package depends on minimatch, or when a pattern that
-reaches minimatch stops being a constant.
+`tests/npm_advisory_test.rs` checks the lockfiles against both
+advisories. It fails if a lockfile resolves an affected minimatch again
+without an ignore entry that gives a reason and an end date, when
+another package depends on minimatch, or when a pattern that reaches
+minimatch stops being a constant.
 
 ## Verifying a release
 
