@@ -59,8 +59,16 @@ fn boot(
     );
     let init = common::wait_for(&rx, |v| v["id"] == 1, "initialize");
     let provider = &init["result"]["capabilities"]["diagnosticProvider"];
-    assert_eq!(provider["interFileDependencies"], serde_json::json!(true));
-    assert_eq!(provider["workspaceDiagnostics"], serde_json::json!(true));
+    assert_eq!(
+        provider["interFileDependencies"],
+        serde_json::json!(true),
+        "the server says a file's diagnostics depend on other files"
+    );
+    assert_eq!(
+        provider["workspaceDiagnostics"],
+        serde_json::json!(true),
+        "the server offers workspace diagnostics"
+    );
     common::write_msg(
         &mut stdin,
         &serde_json::json!({"jsonrpc":"2.0","method":"initialized","params":{}}),

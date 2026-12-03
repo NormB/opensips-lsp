@@ -25,20 +25,22 @@ extension and it just works.
     parentheses
 - **Hover documentation** for functions, parameters, modules, and
   pseudo-variables, harvested from OpenSIPS's own docs.
-- **Navigation** — go to definition: Ctrl+Click `route(name)` to jump
-  to its definition (even into an `include_file`); Ctrl+Shift+O lists every
-  route block (document symbols) with its full extent, with the blocks
-  inside it nested under it, plus every `loadmodule`, `modparam` and
-  top-level parameter; blocks and comments fold, and selection range
-  (expand selection) grows from a word to its block, its route and
-  the file.
+- **Go to definition** — Ctrl+Click `route(name)` to jump to its
+  definition, even into an `include_file`.
+- **Document symbols** — Ctrl+Shift+O lists every route block with its
+  full extent, with the blocks inside it nested under it, plus every
+  `loadmodule`, `modparam` and top-level parameter.
+- **Folding and selection range** — route blocks, the blocks inside
+  them and comments fold; expand selection grows from a word to its
+  block, its route and the file.
 - **Signature help** — type `(` or `,` in a call and the signature
   pops up with the active parameter highlighted.
-- **References & rename** — Shift+F12 lists every call site of a
-  route, including `async`/`launch` resume routes and the
+- **References, rename & highlights** — Shift+F12 lists every call
+  site of a route, including `async`/`launch` resume routes and the
   `t_on_failure("x")` strings that arm failure routes; F2 renames it
   everywhere, quoted call sites included, and refuses a name that is
-  already defined.
+  already defined; every occurrence of the route under the cursor is
+  highlighted.
 - **Instant warnings** — undefined `route()` targets, duplicate
   route definitions, and modparams your OpenSIPS version doesn't
   document are flagged as you type, no save needed.

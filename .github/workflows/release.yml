@@ -42,10 +42,8 @@ jobs:
           [ "$tag" = "$crate" ] || { echo "::error::tag $tag != Cargo.toml $crate"; exit 1; }
           [ "$tag" = "$ext" ]   || { echo "::error::tag $tag != package.json $ext"; exit 1; }
           [ "$tag" = "$fuzz" ]  || { echo "::error::tag $tag != fuzz/Cargo.lock $fuzz"; exit 1; }
-          grep -q "^## \[$tag\]" client/CHANGELOG.md || {
-            echo "::error::client/CHANGELOG.md has no '## [$tag]' entry — the marketplace Changes tab would be stale"
-            exit 1
-          }
+          # a section for the tag that describes a change a user gets
+          scripts/release-notes.sh "$tag" client/CHANGELOG.md
 
   server:
     name: Server (${{ matrix.arch }})

@@ -29,6 +29,9 @@ new_without_default = "deny"
 ptr_arg = "deny"
 should_implement_trait = "deny"
 wrong_self_convention = "deny"
+missing_assert_message = "deny"
+undocumented_unsafe_blocks = "deny"
+wildcard_imports = "deny"
 
 [dependencies]
 opensips-lsp = { path = ".." }
