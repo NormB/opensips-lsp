@@ -286,6 +286,27 @@ pub fn a() -> &'static str {
     // SAFETY: b\"a\" is one ASCII byte, which is valid UTF-8.
     unsafe { std::str::from_utf8_unchecked(b\"a\") }
 }" "Change a file" "usage of an \`unsafe\` block"
+# The style guide's rules that clippy holds through [lints]: no glob import,
+# and an assert outside the tests says what failed.
+commit refuse "a lint from [lints]: a glob import" src/lib.rs "//! A stand-in crate.
+
+mod inner {
+    /// One.
+    pub const ONE: u32 = 1;
+}
+use inner::*;
+
+/// One.
+pub fn one() -> u32 {
+    ONE
+}" "Change a file" "usage of wildcard import"
+commit refuse "a lint from [lints]: an assert without a message" src/lib.rs "//! A stand-in crate.
+
+/// Adds one to a number below the maximum.
+pub fn add_one(x: u32) -> u32 {
+    assert!(x < u32::MAX);
+    x + 1
+}" "Change a file" "assert without any message"
 commit refuse "clippy warning in the fuzz package" fuzz/src/main.rs "//! A stand-in fuzz package.
 
 fn main() {

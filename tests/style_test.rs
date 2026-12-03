@@ -1,23 +1,24 @@
-//! Style gate for the rules that rustfmt and clippy cannot see.
+//! Style gate for the rules that rustfmt and clippy do not hold.
 //!
 //! The Google Rust Style Guide, which binds this repository together with
 //! the Rust Style Guide and the Rust API Guidelines, asks for things that
-//! no lint checks:
+//! clippy holds through the `[lints.clippy]` tables of `Cargo.toml` and
+//! `fuzz/Cargo.toml`: no glob imports (`wildcard_imports`), a `SAFETY:`
+//! comment on every `unsafe` block (`undocumented_unsafe_blocks`; the
+//! server's package also forbids `unsafe_code`), and a message on every
+//! assertion outside the tests (`missing_assert_message`). This test holds
+//! the rest:
 //!
-//! 1. No glob imports, except `use super::*` in an inline module,
-//!    `use Enum::*` inside a function, and `pub use module::*` in a
-//!    non-leaf module (`lib.rs` or `mod.rs`).
-//! 2. Every `unsafe` block, function, impl, trait and extern block carries
-//!    a `// SAFETY:` comment (or, for a function, a `# Safety` doc section)
-//!    in the comment lines directly above it.
-//! 3. Every `assert!` and `debug_assert!` carries a context message.
-//! 4. A function is called through its module (`analyze::calls(..)`), so
+//! 1. Every `assert!` and `debug_assert!` carries a context message, in
+//!    the tests too: clippy's `missing_assert_message` skips `#[test]`
+//!    functions and `#[cfg(test)]` modules.
+//! 2. A function is called through its module (`analyze::calls(..)`), so
 //!    no `use` imports a function this repository defines.
-//! 5. Outside the tests a panic says why, so every crate root that is not
+//! 3. Outside the tests a panic says why, so every crate root that is not
 //!    a test denies `clippy::unwrap_used`: the library, the binary, the
 //!    examples and the fuzz targets.
-//! 6. No `panic::catch_unwind`: the guide prohibits it in first-party code.
-//! 7. Never reach inside a poisoned lock: no `PoisonError::into_inner`,
+//! 4. No `panic::catch_unwind`: the guide prohibits it in first-party code.
+//! 5. Never reach inside a poisoned lock: no `PoisonError::into_inner`,
 //!    and no `.unwrap_or_else(|e| e.into_inner())` on a lock result.
 //!
 //! The checks read the syntax tree, so a rule named in a comment or a
@@ -33,15 +34,11 @@ use proc_macro2::{TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, Macro, Token, UseTree, Visibility};
+use syn::{Expr, Macro, Token, UseTree};
 
 /// Which of the rules a finding breaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Rule {
-    /// A glob import outside the three allowed forms.
-    GlobImport,
-    /// An `unsafe` item or block with no `SAFETY:` comment above it.
-    UnsafeWithoutSafety,
     /// An `assert!` or `debug_assert!` with no message.
     AssertWithoutMessage,
     /// A `use` that imports a function this repository defines.
@@ -68,15 +65,6 @@ enum UnwrapRule {
 /// shared `common` module.
 type FnIndex = BTreeSet<(String, String)>;
 
-/// Whether a file is a non-leaf module, which may hold `pub use m::*`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModuleKind {
-    /// A module that implements things.
-    Leaf,
-    /// `lib.rs` or `mod.rs`: declarations and re-exports.
-    NonLeaf,
-}
-
 /// One rule broken at one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Finding {
@@ -91,17 +79,12 @@ struct Finding {
 /// Returns the parse error when `source` is not a Rust file.
 fn check_source(
     source: &str,
-    kind: ModuleKind,
     unwrap: UnwrapRule,
     fns: &FnIndex,
 ) -> Result<Vec<Finding>, syn::Error> {
     let file = syn::parse_file(source)?;
     let mut checker = Checker {
-        lines: source.lines().collect(),
-        kind,
         fns,
-        inline_modules: 0,
-        functions: 0,
         found: Vec::new(),
     };
     if unwrap == UnwrapRule::MustDeny && !denies_unwrap(&file) {
@@ -115,13 +98,7 @@ fn check_source(
 
 /// Walks one file's syntax tree and records each rule it breaks.
 struct Checker<'a> {
-    lines: Vec<&'a str>,
-    kind: ModuleKind,
     fns: &'a FnIndex,
-    /// How many inline (`mod m { .. }`) modules enclose the current item.
-    inline_modules: usize,
-    /// How many function bodies enclose the current item.
-    functions: usize,
     found: Vec<Finding>,
 }
 
@@ -130,60 +107,21 @@ impl Checker<'_> {
         self.found.push(Finding { line, rule });
     }
 
-    /// Whether the comment lines directly above `line` (1-based), or the
-    /// line itself, say why the `unsafe` there is sound.
-    fn has_safety_comment(&self, line: usize) -> bool {
-        let says_why = |text: &str| text.contains("SAFETY:") || text.contains("# Safety");
-        if self.lines.get(line - 1).is_some_and(|text| says_why(text)) {
-            return true;
-        }
-        let mut at = line - 1;
-        while at > 0 {
-            let text = self.lines[at - 1].trim_start();
-            if !(text.starts_with("//") || text.starts_with("#[")) {
-                return false;
-            }
-            if says_why(text) {
-                return true;
-            }
-            at -= 1;
-        }
-        false
-    }
-
-    fn check_unsafe(&mut self, line: usize) {
-        if !self.has_safety_comment(line) {
-            self.flag(line, Rule::UnsafeWithoutSafety);
-        }
-    }
-
-    /// Checks a function's `unsafe` qualifier. syn 3 holds it as
-    /// `Signature::safety`, which is also `safe` in an extern block;
-    /// only `unsafe` needs a reason.
-    fn check_signature(&mut self, sig: &syn::Signature) {
-        if let syn::Safety::Unsafe(unsafety) = &sig.safety {
-            self.check_unsafe(unsafety.span.start().line);
-        }
-    }
-
-    /// Records each glob in `tree` that none of the allowed forms covers.
-    fn check_use(&mut self, tree: &UseTree, prefix: &mut Vec<String>, public: bool) {
+    /// Records each name in `tree` that imports `catch_unwind` or one of
+    /// this repository's functions.
+    fn check_use(&mut self, tree: &UseTree, prefix: &mut Vec<String>) {
         match tree {
             UseTree::Path(path) => {
                 prefix.push(path.ident.to_string());
-                self.check_use(&path.tree, prefix, public);
+                self.check_use(&path.tree, prefix);
                 prefix.pop();
             }
             UseTree::Group(group) => {
                 for item in &group.items {
-                    self.check_use(item, prefix, public);
+                    self.check_use(item, prefix);
                 }
             }
-            UseTree::Glob(glob) => {
-                if !self.glob_allowed(prefix, public) {
-                    self.flag(glob.span().start().line, Rule::GlobImport);
-                }
-            }
+            UseTree::Glob(_) => {}
             UseTree::Name(name) => {
                 if name.ident == "catch_unwind" {
                     self.flag(name.ident.span().start().line, Rule::CatchUnwind);
@@ -211,20 +149,6 @@ impl Checker<'_> {
             _ => return false,
         };
         self.fns.contains(&(module.clone(), ident.to_string()))
-    }
-
-    fn glob_allowed(&self, prefix: &[String], public: bool) -> bool {
-        let super_in_inline_module = self.inline_modules > 0 && prefix == ["super"];
-        let enum_in_function = self.functions > 0
-            && prefix
-                .last()
-                .and_then(|last| last.chars().next())
-                .is_some_and(char::is_uppercase);
-        let reexport_from_non_leaf = public
-            && self.kind == ModuleKind::NonLeaf
-            && self.inline_modules == 0
-            && self.functions == 0;
-        super_in_inline_module || enum_in_function || reexport_from_non_leaf
     }
 
     /// Records an `assert!` or `debug_assert!` with no message, then looks
@@ -309,66 +233,8 @@ fn has_message(tokens: TokenStream) -> bool {
 }
 
 impl<'ast> Visit<'ast> for Checker<'_> {
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        if let Some(unsafety) = node.unsafety {
-            self.check_unsafe(unsafety.span.start().line);
-        }
-        let inline = node.content.is_some();
-        self.inline_modules += usize::from(inline);
-        syn::visit::visit_item_mod(self, node);
-        self.inline_modules -= usize::from(inline);
-    }
-
-    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        self.check_signature(&node.sig);
-        self.functions += 1;
-        syn::visit::visit_item_fn(self, node);
-        self.functions -= 1;
-    }
-
-    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        self.check_signature(&node.sig);
-        self.functions += 1;
-        syn::visit::visit_impl_item_fn(self, node);
-        self.functions -= 1;
-    }
-
-    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-        self.check_signature(&node.sig);
-        self.functions += 1;
-        syn::visit::visit_trait_item_fn(self, node);
-        self.functions -= 1;
-    }
-
-    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        if let Some(unsafety) = node.unsafety {
-            self.check_unsafe(unsafety.span.start().line);
-        }
-        syn::visit::visit_item_impl(self, node);
-    }
-
-    fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
-        if let Some(unsafety) = node.unsafety {
-            self.check_unsafe(unsafety.span.start().line);
-        }
-        syn::visit::visit_item_trait(self, node);
-    }
-
-    fn visit_item_foreign_mod(&mut self, node: &'ast syn::ItemForeignMod) {
-        if let Some(unsafety) = node.unsafety {
-            self.check_unsafe(unsafety.span.start().line);
-        }
-        syn::visit::visit_item_foreign_mod(self, node);
-    }
-
-    fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
-        self.check_unsafe(node.unsafe_token.span.start().line);
-        syn::visit::visit_expr_unsafe(self, node);
-    }
-
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
-        let public = !matches!(node.vis, Visibility::Inherited);
-        self.check_use(&node.tree, &mut Vec::new(), public);
+        self.check_use(&node.tree, &mut Vec::new());
         syn::visit::visit_item_use(self, node);
     }
 
@@ -417,154 +283,17 @@ fn fixture_fns() -> FnIndex {
 }
 
 /// The rules `source` breaks, as `(line, rule)` pairs.
-fn findings(source: &str, kind: ModuleKind) -> Vec<(usize, Rule)> {
-    findings_as(source, kind, UnwrapRule::NotApplicable)
+fn findings(source: &str) -> Vec<(usize, Rule)> {
+    findings_as(source, UnwrapRule::NotApplicable)
 }
 
 /// The rules `source` breaks as a file with the given unwrap rule.
-fn findings_as(source: &str, kind: ModuleKind, unwrap: UnwrapRule) -> Vec<(usize, Rule)> {
-    check_source(source, kind, unwrap, &fixture_fns())
+fn findings_as(source: &str, unwrap: UnwrapRule) -> Vec<(usize, Rule)> {
+    check_source(source, unwrap, &fixture_fns())
         .expect("each fixture is a Rust file")
         .into_iter()
         .map(|f| (f.line, f.rule))
         .collect()
-}
-
-#[test]
-fn a_glob_import_is_found() {
-    let source = "use std::collections::*;\nuse std::io::{self, prelude::*};\n";
-    assert_eq!(
-        findings(source, ModuleKind::Leaf),
-        [(1, Rule::GlobImport), (2, Rule::GlobImport)]
-    );
-}
-
-#[test]
-fn the_allowed_glob_imports_are_not_found() {
-    let source = "\
-pub use inner::*;
-mod tests {
-    use super::*;
-}
-fn f(c: Color) {
-    use Color::*;
-}
-";
-    assert_eq!(findings(source, ModuleKind::NonLeaf), []);
-}
-
-#[test]
-fn a_glob_is_allowed_only_in_its_own_place() {
-    // `pub use m::*` in a leaf module, `use super::*` at file level and
-    // `use module::*` (lower case) inside a function are all banned.
-    let source = "\
-pub use inner::*;
-use super::*;
-fn f() {
-    use std::mem::*;
-}
-";
-    assert_eq!(
-        findings(source, ModuleKind::Leaf),
-        [
-            (1, Rule::GlobImport),
-            (2, Rule::GlobImport),
-            (4, Rule::GlobImport)
-        ]
-    );
-}
-
-#[test]
-fn unsafe_without_a_safety_comment_is_found() {
-    let source = "\
-unsafe fn raw() {}
-unsafe impl Send for S {}
-unsafe trait T {}
-unsafe extern \"C\" {}
-fn f() {
-    let x = 1;
-    unsafe { raw() };
-}
-";
-    assert_eq!(
-        findings(source, ModuleKind::Leaf),
-        [
-            (1, Rule::UnsafeWithoutSafety),
-            (2, Rule::UnsafeWithoutSafety),
-            (3, Rule::UnsafeWithoutSafety),
-            (4, Rule::UnsafeWithoutSafety),
-            (7, Rule::UnsafeWithoutSafety)
-        ]
-    );
-}
-
-#[test]
-fn unsafe_with_a_safety_comment_is_not_found() {
-    let source = "\
-/// Reads nothing.
-///
-/// # Safety
-///
-/// Any caller is sound.
-unsafe fn raw() {}
-// SAFETY: S holds no thread-bound state.
-#[allow(unused)]
-unsafe impl Send for S {}
-fn f() {
-    // SAFETY: raw has no preconditions.
-    unsafe { raw() };
-    let y = unsafe { raw() }; // SAFETY: as above.
-}
-";
-    assert_eq!(findings(source, ModuleKind::Leaf), []);
-}
-
-#[test]
-fn a_safety_comment_must_sit_directly_above() {
-    // A blank or code line between the comment and the block breaks the
-    // link between them.
-    let source = "\
-fn f() {
-    // SAFETY: about something else.
-    let x = 1;
-    unsafe { raw() };
-}
-";
-    assert_eq!(
-        findings(source, ModuleKind::Leaf),
-        [(4, Rule::UnsafeWithoutSafety)]
-    );
-}
-
-#[test]
-fn an_unsafe_method_without_a_safety_comment_is_found() {
-    // A method in an impl and a required or provided method in a trait
-    // are each a function of their own; a `# Safety` section or a
-    // `SAFETY:` comment above one clears only that one.
-    let source = "\
-impl S {
-    unsafe fn method(&self) {}
-    // SAFETY: no preconditions.
-    unsafe fn commented(&self) {}
-}
-trait T {
-    unsafe fn required(&self);
-    unsafe fn provided(&self) {}
-    /// # Safety
-    ///
-    /// No preconditions.
-    unsafe fn documented(&self);
-    fn safe(&self);
-}
-";
-    assert_eq!(
-        findings(source, ModuleKind::Leaf),
-        [
-            (2, Rule::UnsafeWithoutSafety),
-            (7, Rule::UnsafeWithoutSafety),
-            (8, Rule::UnsafeWithoutSafety)
-        ]
-    );
 }
 
 #[test]
@@ -577,7 +306,7 @@ fn f() {
 }
 ";
     assert_eq!(
-        findings(source, ModuleKind::Leaf),
+        findings(source),
         [
             (2, Rule::AssertWithoutMessage),
             (3, Rule::AssertWithoutMessage),
@@ -595,7 +324,7 @@ fn f(v: &[u8]) {
     assert_eq!(1, 1);
 }
 ";
-    assert_eq!(findings(source, ModuleKind::Leaf), []);
+    assert_eq!(findings(source), []);
 }
 
 #[test]
@@ -611,7 +340,7 @@ fn f() {
 }
 ";
     assert_eq!(
-        findings(source, ModuleKind::Leaf),
+        findings(source),
         [
             (2, Rule::AssertWithoutMessage),
             (3, Rule::AssertWithoutMessage),
@@ -626,7 +355,7 @@ fn a_rule_named_in_a_comment_or_string_is_not_code() {
 // use std::io::*; and unsafe { } and assert!(x)
 const S: &str = \"assert!(x); use a::*; unsafe {}\";
 ";
-    assert_eq!(findings(source, ModuleKind::Leaf), []);
+    assert_eq!(findings(source), []);
 }
 
 #[test]
@@ -637,7 +366,7 @@ use crate::analyze::{self, Class, classify};
 use common::wait_for as wait;
 ";
     assert_eq!(
-        findings(source, ModuleKind::Leaf),
+        findings(source),
         [
             (1, Rule::FunctionImport),
             (2, Rule::FunctionImport),
@@ -660,7 +389,7 @@ fn f() {
     analyze::calls(\"\");
 }
 ";
-    assert_eq!(findings(source, ModuleKind::Leaf), []);
+    assert_eq!(findings(source), []);
 }
 
 #[test]
@@ -670,20 +399,11 @@ fn a_crate_root_outside_the_tests_must_deny_unwrap() {
     let denied = "#![deny(missing_docs, clippy::unwrap_used)]\nfn main() {}\n";
     let forbidden = "#![forbid(clippy::unwrap_used)]\nfn main() {}\n";
     let must = UnwrapRule::MustDeny;
-    assert_eq!(
-        findings_as(bare, ModuleKind::Leaf, must),
-        [(1, Rule::UnwrapNotDenied)]
-    );
-    assert_eq!(
-        findings_as(warned, ModuleKind::Leaf, must),
-        [(1, Rule::UnwrapNotDenied)]
-    );
-    assert_eq!(findings_as(denied, ModuleKind::Leaf, must), []);
-    assert_eq!(findings_as(forbidden, ModuleKind::Leaf, must), []);
-    assert_eq!(
-        findings_as(bare, ModuleKind::Leaf, UnwrapRule::NotApplicable),
-        []
-    );
+    assert_eq!(findings_as(bare, must), [(1, Rule::UnwrapNotDenied)]);
+    assert_eq!(findings_as(warned, must), [(1, Rule::UnwrapNotDenied)]);
+    assert_eq!(findings_as(denied, must), []);
+    assert_eq!(findings_as(forbidden, must), []);
+    assert_eq!(findings_as(bare, UnwrapRule::NotApplicable), []);
 }
 
 #[test]
@@ -696,7 +416,7 @@ fn f() {
 }
 ";
     assert_eq!(
-        findings(source, ModuleKind::Leaf),
+        findings(source),
         [
             (1, Rule::CatchUnwind),
             (3, Rule::CatchUnwind),
@@ -714,7 +434,7 @@ fn f(m: &std::sync::Mutex<u8>) {
 }
 ";
     assert_eq!(
-        findings(source, ModuleKind::Leaf),
+        findings(source),
         [(2, Rule::PoisonReached), (3, Rule::PoisonReached)]
     );
 }
@@ -728,7 +448,7 @@ fn f(c: std::cell::Cell<u8>, m: &std::sync::Mutex<u8>) {
     let v = r.unwrap_or_else(|e| e.len());
 }
 ";
-    assert_eq!(findings(source, ModuleKind::Leaf), []);
+    assert_eq!(findings(source), []);
 }
 
 /// Every Rust file the repository tracks under the directories that hold
@@ -793,17 +513,12 @@ fn every_rust_file_follows_the_rules_lints_cannot_see() {
     for path in &files {
         let source = fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("{} is not readable: {e}", path.display()));
-        let name = path.file_name().and_then(|n| n.to_str());
-        let kind = match name {
-            Some("lib.rs" | "mod.rs") => ModuleKind::NonLeaf,
-            _ => ModuleKind::Leaf,
-        };
         let shown = path
             .strip_prefix(root)
             .unwrap_or(path)
             .display()
             .to_string();
-        let found = check_source(&source, kind, unwrap_rule(&shown), &fns)
+        let found = check_source(&source, unwrap_rule(&shown), &fns)
             .unwrap_or_else(|e| panic!("{shown} does not parse: {e}"));
         for f in found {
             listed.push(format!("{shown}:{} {:?}", f.line, f.rule));

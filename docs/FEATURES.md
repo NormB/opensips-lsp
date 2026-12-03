@@ -520,7 +520,7 @@ is configured:
 
 - **the core language** — parameters, functions and pseudo-variables
   like `log_level`, `socket`, `mpath`, which are not a module at all;
-- **every documented module** — 193 of them, with their exported
+- **every documented module** — 193 modules, with their exported
   functions and parameters, so `loadmodule "` offers real names and a
   call like `is_method` completes and hovers.
 
@@ -630,7 +630,7 @@ clients that can't pass options.
   Turn this off with `opensipsLsp.associateIncludedFiles`; anything
   the server cannot reach through an include still needs a
   `files.associations` entry mapping it to `opensips-cfg`.
-- Runtime toggles (`diagnostics.analyzer`, `completion.snippets`,
+- **Live settings** — runtime toggles (`diagnostics.analyzer`, `completion.snippets`,
   `codeLens.references`, `inlayHints.parameterNames`,
   `diagnostics.maxProblems`, `checkTimeoutMs`)
   apply **live**: the client pushes them to the running server over

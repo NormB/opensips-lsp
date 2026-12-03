@@ -221,95 +221,98 @@ fn editing_the_routes_page_invalidates_the_cache() {
     );
 }
 
-/// Every manual page the core harvest reads must be in the
-/// fingerprint's file list.
-///
-/// `Script-Routes.md` was added to the harvest and not to that list,
-/// so an edit to it left a warm cache serving the old text. Naming
-/// the pages twice — once to read, once to fingerprint — is what
-/// allowed the two to drift, so this derives one list from the other
-/// rather than restating it. The next page added is covered without
-/// anyone remembering.
-#[test]
-fn every_page_the_harvest_reads_is_fingerprinted() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/catalog.rs"))
-        .expect("the source is readable");
-
-    let harvest = src
-        .split_once("pub fn harvest_core")
-        .map(|(_, rest)| rest.split_once("\n}").map(|(b, _)| b).unwrap_or(rest))
-        .expect("harvest_core exists");
-    let read_pages: Vec<String> = harvest
-        .match_indices("read(\"")
-        .filter_map(|(i, _)| harvest[i + 6..].split_once('"').map(|(n, _)| n.to_string()))
-        .collect();
-
-    let fingerprint = src
-        .split_once("pub fn tree_fingerprint")
-        .map(|(_, rest)| rest)
-        .expect("tree_fingerprint exists");
-    let listed: Vec<String> = fingerprint
-        .match_indices(".md\"")
-        .filter_map(|(i, _)| {
-            let start = fingerprint[..i].rfind('"')? + 1;
-            Some(fingerprint[start..i + 3].to_string())
-        })
-        .collect();
-
-    // POSITIVE CONTROL: a scan that stopped matching would find no
-    // pages and agree with an empty list, proving nothing.
-    assert!(
-        read_pages.len() >= 4,
-        "only {} page(s) found in harvest_core: {read_pages:?}",
-        read_pages.len()
-    );
-    for page in &read_pages {
-        assert!(
-            listed.contains(page),
-            "{page} is harvested but absent from the fingerprint — \
-             an edit to it would leave a stale cache. Listed: {listed:?}"
-        );
-    }
+/// Whether a change to `rel` under a fresh tree changes its fingerprint.
+/// The second write has another length, so the size in the manifest
+/// differs whatever the clock's granularity.
+fn edit_changes_fingerprint(tag: &str, rel: &str) -> bool {
+    let tree = mk_tree(tag);
+    let path = tree.join(rel);
+    std::fs::create_dir_all(path.parent().expect("a file under the tree")).unwrap();
+    std::fs::write(&path, "a").unwrap();
+    let before = catalog::tree_fingerprint(&tree);
+    std::fs::write(&path, "ab").unwrap();
+    before != catalog::tree_fingerprint(&tree)
 }
 
-/// The schema version must be part of what the fingerprint hashes.
+/// The harvest reads more than the manual pages: the grammar and lexer
+/// (`cfg.y`, `cfg.lex`), the log-level switch (`route.c`), every
+/// module's C sources and headers (parameter tables and function
+/// aliases), and the macros under `lib/`. An edit to any of them, a
+/// checkout of another release for one, must reach the reader, so each
+/// must change the fingerprint.
+#[test]
+fn every_source_the_harvest_reads_is_fingerprinted() {
+    let mut missed = Vec::new();
+    for (i, rel) in [
+        "cfg.y",
+        "cfg.lex",
+        "route.c",
+        "modules/m/m.c",
+        "modules/m/m.h",
+        "modules/m/sub/part.c",
+        "lib/reg.h",
+        "docs/manual/Script-CoreParameters.md",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if !edit_changes_fingerprint(&format!("src-{i}"), rel) {
+            missed.push(*rel);
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "an edit to these left the fingerprint unchanged, so a stale cache would be served: {missed:?}"
+    );
+}
+
+/// A file the harvest does not read does not invalidate the cache.
+#[test]
+fn an_unharvested_file_leaves_the_fingerprint_alone() {
+    assert!(
+        !edit_changes_fingerprint("unread", "modules/m/notes.txt"),
+        "a file no harvest reads changed the fingerprint"
+    );
+}
+
+/// Every file the core harvest reads is in the fingerprint.
+/// `harvest_core` reads only through `catalog::CORE_FILES` (a debug
+/// build refuses any other read, and the harvest tests run one), so a
+/// page added to the harvest cannot be left out of the fingerprint.
+#[test]
+fn every_core_file_is_fingerprinted() {
+    assert!(
+        catalog::CORE_FILES.len() >= 9,
+        "CORE_FILES lists {} files; the harvest reads six manual pages, the grammar, the lexer and route.c",
+        catalog::CORE_FILES.len()
+    );
+    let missed: Vec<&str> = catalog::CORE_FILES
+        .iter()
+        .enumerate()
+        .filter(|(i, rel)| !edit_changes_fingerprint(&format!("core-{i}"), rel))
+        .map(|(_, rel)| *rel)
+        .collect();
+    assert!(missed.is_empty(), "not fingerprinted: {missed:?}");
+}
+
+/// The schema version is part of what the fingerprint hashes.
 ///
 /// The routes field arrived with `#[serde(default)]`, so a cache
 /// written before routes were harvested still deserializes — with an
-/// empty route list. Served, it answers no route hovers at all and
-/// nothing about it looks broken. Bumping the schema is what turns
-/// that into a miss, and it only works if the version is mixed into
-/// the hash. It cannot be checked by editing a stored fingerprint,
-/// because the stored value IS a hash; so this checks the input.
+/// empty route list. Bumping the schema is what turns that into a
+/// miss, and it only works if the version is mixed into the hash.
 #[test]
-fn the_fingerprint_hashes_the_schema_version() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/catalog.rs"))
-        .expect("the source is readable");
-    let body = src
-        .split_once("pub fn tree_fingerprint")
-        .map(|(_, rest)| rest.split_once("\n}").map(|(b, _)| b).unwrap_or(rest))
-        .expect("tree_fingerprint exists");
-
-    assert!(
-        body.contains("CACHE_SCHEMA_VERSION"),
-        "the schema version must be mixed into the fingerprint, or bumping it \
-         leaves every stale cache being served"
+fn another_schema_version_gives_another_fingerprint() {
+    let tree = mk_tree("schema");
+    let now = catalog::CACHE_SCHEMA_VERSION;
+    assert_eq!(
+        catalog::tree_fingerprint(&tree),
+        catalog::tree_fingerprint_at_schema(&tree, now),
+        "tree_fingerprint is the fingerprint at the current schema"
     );
-    // POSITIVE CONTROL: a scan that grabbed the wrong span would find
-    // nothing and pass the moment the assertion above was inverted.
-    assert!(
-        body.contains("files.sort()"),
-        "the scan did not capture tree_fingerprint's body"
-    );
-    // and the constant must actually have moved past the schema that
-    // predates the routes harvest
-    let version: u32 = src
-        .split_once("const CACHE_SCHEMA_VERSION: u32 = ")
-        .and_then(|(_, r)| r.split_once(';'))
-        .and_then(|(v, _)| v.trim().parse().ok())
-        .expect("the constant is readable");
-    assert!(
-        version >= 3,
-        "routes were added to the harvest at schema 3; found {version}"
+    assert_ne!(
+        catalog::tree_fingerprint_at_schema(&tree, now),
+        catalog::tree_fingerprint_at_schema(&tree, now - 1),
+        "a cache from the previous schema must miss"
     );
 }

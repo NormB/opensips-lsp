@@ -97,11 +97,14 @@ Three checks hold it:
   toolchain)" --profile minimal --component rustfmt`. The crate builds on
   stable and uses no unstable feature.
 - The `[lints]` tables in `Cargo.toml` and `fuzz/Cargo.toml` deny the
-  lints the guide names.
+  lints the guide names, among them `wildcard_imports` (no glob
+  import), `undocumented_unsafe_blocks` (a `// SAFETY:` comment on
+  every `unsafe` block; the server's package forbids `unsafe_code`
+  outright) and `missing_assert_message`.
 - `tests/style_test.rs` reads every Rust file's syntax tree for what no
-  lint sees: a glob import outside the three forms the guide allows, an
-  `unsafe` with no `// SAFETY:` comment above it, an `assert!` or
-  `debug_assert!` with no message, a `use` that imports one of this
+  lint sees: an `assert!` or `debug_assert!` with no message inside a
+  `#[test]` function or a test module, which `missing_assert_message`
+  skips, a `use` that imports one of this
   repository's functions instead of its module, and a crate root outside
   the tests (the library, the binary, an example, a fuzz target) that does
   not deny `clippy::unwrap_used`. Tests may unwrap; elsewhere a panic that

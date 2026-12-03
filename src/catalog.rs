@@ -1732,9 +1732,9 @@ pub fn parse_socket_modifiers_md(md: &str) -> Vec<Item> {
 /// still offered — saying so is more use than pretending it does not
 /// exist.
 pub fn harvest_socket_modifiers(tree_root: &Path) -> Vec<Item> {
-    let read = |p: &str| std::fs::read_to_string(tree_root.join(p)).unwrap_or_default();
-    let accepted = parse_socket_modifiers_c(&read("cfg.y"), &read("cfg.lex"));
-    let documented = parse_socket_modifiers_md(&read("docs/manual/Script-CoreParameters.md"));
+    let read = |p: &str| read_core_file(tree_root, p);
+    let accepted = parse_socket_modifiers_c(&read(GRAMMAR), &read(LEXER));
+    let documented = parse_socket_modifiers_md(&read(CORE_PARAMETERS_PAGE));
     accepted
         .into_iter()
         .map(|name| {
@@ -2332,34 +2332,66 @@ pub fn note_modules(modules: &mut [ModuleDoc], note: &str) {
 /// Harvest the core-language docs from an OpenSIPS 4.x source tree;
 /// missing or unparsable pages simply yield empty sections.
 pub fn harvest_core(tree_root: &Path) -> CoreDocs {
-    let manual = tree_root.join("docs").join("manual");
-    let read = |f: &str| std::fs::read_to_string(manual.join(f)).unwrap_or_default();
+    let read = |f: &str| read_core_file(tree_root, f);
     let mut core = CoreDocs {
-        functions: parse_core_functions_md(&read("Script-CoreFunctions.md")).unwrap_or_default(),
-        params: parse_core_params_md(&read("Script-CoreParameters.md")).unwrap_or_default(),
-        pvars: parse_core_vars_md(&read("Script-CoreVar.md")).unwrap_or_default(),
-        routes: parse_core_routes_md(&read("Script-Routes.md")).unwrap_or_default(),
+        functions: parse_core_functions_md(&read(CORE_FUNCTIONS_PAGE)).unwrap_or_default(),
+        params: parse_core_params_md(&read(CORE_PARAMETERS_PAGE)).unwrap_or_default(),
+        pvars: parse_core_vars_md(&read(CORE_VARS_PAGE)).unwrap_or_default(),
+        routes: parse_core_routes_md(&read(ROUTES_PAGE)).unwrap_or_default(),
         statements: {
-            let mut v = parse_core_statements_md(&read("Script-Statements.md")).unwrap_or_default();
-            v.extend(parse_core_async_md(&read("Script-Async.md")).unwrap_or_default());
+            let mut v = parse_core_statements_md(&read(STATEMENTS_PAGE)).unwrap_or_default();
+            v.extend(parse_core_async_md(&read(ASYNC_PAGE)).unwrap_or_default());
             v
         },
         socket_modifiers: harvest_socket_modifiers(tree_root),
         log_levels: LEVEL_SOURCES
             .iter()
-            .map(|f| std::fs::read_to_string(tree_root.join(f)).unwrap_or_default())
+            .map(|f| read(f))
             .map(|src| parse_log_levels_c(&src))
             .find(|v| !v.is_empty())
             .unwrap_or_default(),
     };
     // the manual is not the whole language: the grammar accepts names
     // no page mentions, and spellings the pages skip
-    reconcile_core_with_grammar(
-        &mut core,
-        &std::fs::read_to_string(tree_root.join("cfg.y")).unwrap_or_default(),
-        &std::fs::read_to_string(tree_root.join("cfg.lex")).unwrap_or_default(),
-    );
+    reconcile_core_with_grammar(&mut core, &read(GRAMMAR), &read(LEXER));
     core
+}
+
+/// The manual pages and sources `harvest_core` reads, by path under the
+/// tree's root.
+const CORE_FUNCTIONS_PAGE: &str = "docs/manual/Script-CoreFunctions.md";
+const CORE_PARAMETERS_PAGE: &str = "docs/manual/Script-CoreParameters.md";
+const CORE_VARS_PAGE: &str = "docs/manual/Script-CoreVar.md";
+const ROUTES_PAGE: &str = "docs/manual/Script-Routes.md";
+const STATEMENTS_PAGE: &str = "docs/manual/Script-Statements.md";
+const ASYNC_PAGE: &str = "docs/manual/Script-Async.md";
+const GRAMMAR: &str = "cfg.y";
+const LEXER: &str = "cfg.lex";
+
+/// Every file under a tree's root that `harvest_core` reads.
+/// [`tree_fingerprint`] stats each one, so an edit to any of them
+/// invalidates a cached harvest. `harvest_core` reads only through
+/// `read_core_file`, which refuses, in a debug build, a file this
+/// list does not hold.
+pub const CORE_FILES: &[&str] = &[
+    CORE_FUNCTIONS_PAGE,
+    CORE_PARAMETERS_PAGE,
+    CORE_VARS_PAGE,
+    ROUTES_PAGE,
+    STATEMENTS_PAGE,
+    ASYNC_PAGE,
+    GRAMMAR,
+    LEXER,
+    LEVEL_SOURCES[0],
+];
+
+/// The text of one of [`CORE_FILES`], or `""` when the tree lacks it.
+fn read_core_file(tree_root: &Path, rel: &str) -> String {
+    debug_assert!(
+        CORE_FILES.contains(&rel),
+        "{rel} is harvested but not in CORE_FILES, so the cache would not see it change"
+    );
+    std::fs::read_to_string(tree_root.join(rel)).unwrap_or_default()
 }
 
 /// Where the level switch lives. A test holds this against the real
@@ -2369,15 +2401,22 @@ const LEVEL_SOURCES: &[&str] = &["route.c"];
 
 /// Cache format version: bump when `CacheFile` or the harvest
 /// semantics change, so caches written by older builds self-miss.
-const CACHE_SCHEMA_VERSION: u32 = 5;
+pub const CACHE_SCHEMA_VERSION: u32 = 5;
 
 /// A content-aware change-detector for a source tree: canonical path,
 /// schema version, and a manifest of every file the harvest reads —
-/// `modules/*/README.md`, `modules/*/doc/*_admin.xml`, and the core
-/// manual pages — as (path, size, mtime).  In-place edits, additions,
-/// and removals of harvested files all change the fingerprint;
-/// directory mtimes are not consulted.
+/// `modules/*/README.md`, `modules/*/doc/*_admin.xml`, every module's C
+/// sources and headers, the headers under `lib/`, and [`CORE_FILES`] —
+/// as (path, size, mtime). In-place edits, additions, and removals of
+/// harvested files all change the fingerprint; directory mtimes are not
+/// consulted.
 pub fn tree_fingerprint(tree_root: &Path) -> String {
+    tree_fingerprint_at_schema(tree_root, CACHE_SCHEMA_VERSION)
+}
+
+/// [`tree_fingerprint`] as a build with cache schema `schema` computes
+/// it, so a test can show that a cache from another schema misses.
+pub fn tree_fingerprint_at_schema(tree_root: &Path, schema: u32) -> String {
     use std::fmt::Write;
     use std::time::UNIX_EPOCH;
     let stat = |p: &Path| -> Option<(u64, u128)> {
@@ -2400,21 +2439,15 @@ pub fn tree_fingerprint(tree_root: &Path) -> String {
             let name = e.file_name().to_string_lossy().into_owned();
             files.push(e.path().join("README.md"));
             files.push(e.path().join("doc").join(format!("{name}_admin.xml")));
+            // the parameter tables and function aliases come from here
+            files.extend(c_sources(&e.path(), true));
         }
     }
-    let manual = canon.join("docs").join("manual");
-    for f in [
-        "Script-CoreFunctions.md",
-        "Script-CoreParameters.md",
-        "Script-CoreVar.md",
-        "Script-Routes.md",
-        "Script-Statements.md",
-        "Script-Async.md",
-    ] {
-        files.push(manual.join(f));
-    }
+    // the parameter-table macros some modules use are defined here
+    files.extend(c_sources(&canon.join("lib"), true));
+    files.extend(CORE_FILES.iter().map(|f| canon.join(f)));
     files.sort();
-    let mut raw = format!("v{CACHE_SCHEMA_VERSION}|{}", canon.display());
+    let mut raw = format!("v{schema}|{}", canon.display());
     for f in files {
         if let Some((len, mt)) = stat(&f) {
             let _ = write!(raw, "|{}:{len}:{mt}", f.display());

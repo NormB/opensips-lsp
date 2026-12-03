@@ -43,3 +43,8 @@ new_without_default = "deny"
 ptr_arg = "deny"
 should_implement_trait = "deny"
 wrong_self_convention = "deny"
+# Three rules of the guide that clippy holds; tests/style_test.rs keeps
+# what clippy skips (asserts inside #[test] functions and test modules).
+missing_assert_message = "deny"
+undocumented_unsafe_blocks = "deny"
+wildcard_imports = "deny"

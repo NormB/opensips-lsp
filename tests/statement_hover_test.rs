@@ -15,7 +15,6 @@
 mod common;
 
 use opensips_lsp::catalog;
-use opensips_lsp::catalog::Item;
 use std::path::Path;
 
 const PAGE: &str = r#"# Statements
@@ -165,47 +164,37 @@ fn keyword_completions_carry_their_documentation() {
 
 /// Every keyword the completion offers must carry documentation.
 ///
-/// `CORE_KEYWORDS` is a hand-written list and the documentation comes
-/// from two harvested pages; nothing connected them. Every one of the
-/// twelve was offered with empty text for as long as the list has
-/// existed, and no test could tell. A keyword added to that list
-/// tomorrow would be silent in exactly the same way.
-///
-/// The list is read from the source rather than restated here, so
-/// this cannot drift from what is actually offered.
+/// The keyword list is hand-written and the documentation comes from
+/// two harvested pages; nothing connected them. Every one of the twelve
+/// was offered with empty text for as long as the list has existed, and
+/// no test could tell. This reads what a route body is actually offered,
+/// so a keyword added to the list tomorrow is checked with no list here
+/// to keep in step.
 #[test]
 fn every_offered_keyword_carries_documentation() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/logic.rs"))
-        .expect("the source is readable");
-    let block = src
-        .split_once("const CORE_KEYWORDS: &[&str] = &[")
-        .and_then(|(_, r)| r.split_once("];"))
-        .map(|(b, _)| b)
-        .expect("CORE_KEYWORDS exists");
-    let keywords: Vec<String> = block
-        .split(',')
-        .filter_map(|t| {
-            let t = t.trim().trim_matches('"');
-            (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-                .then(|| t.to_string())
-        })
+    let core = &opensips_lsp::catalog::builtin_core().core;
+    let items = opensips_lsp::logic::completions_with_core(&[], core, "route {\n}\n", "    ");
+    let keywords: std::collections::BTreeSet<&str> = items
+        .iter()
+        .filter(|i| i.kind == opensips_lsp::logic::CompKind::Keyword)
+        .map(|i| i.label.as_str())
         .collect();
 
-    // POSITIVE CONTROL: a scan that stopped matching would loop over
-    // nothing and pass having checked no keyword at all.
+    // POSITIVE CONTROL: a context that offered no keywords would pass
+    // having checked nothing.
     assert!(
         keywords.len() >= 10,
-        "only {} keyword(s) scanned: {keywords:?}",
+        "only {} keyword(s) offered in a route body: {keywords:?}",
         keywords.len()
     );
 
-    let core = &opensips_lsp::catalog::builtin_core().core;
-    let silent: Vec<&String> = keywords
+    let silent: Vec<&str> = keywords
         .iter()
+        .copied()
         .filter(|k| {
-            let documented =
-                |v: &[Item]| v.iter().any(|i| &i.name == *k && !i.doc.trim().is_empty());
-            !documented(&core.statements) && !documented(&core.functions)
+            !items
+                .iter()
+                .any(|i| i.label == *k && !i.doc.trim().is_empty())
         })
         .collect();
     assert!(
