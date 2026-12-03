@@ -159,6 +159,19 @@ cat >client/package.json <<'JSON'
 JSON
 printf '%s\n' 'process.exit(0);' >client/compile.js
 printf '%s\n' 'process.exit(0);' >client/test.js
+# client_lock <minimatch version>: a lockfile that resolves one package from
+# the registry, as npm writes it (osv-scanner 2.7.0 skipped an entry with no
+# "resolved" URL). minimatch 11.0.10 is the release the real client
+# resolves, which no advisory covered when this was written (2026-12-03);
+# 10.2.6 is covered by GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4.
+client_lock() {
+  printf '%s\n' '{' '  "name": "hook-fixture-client",' '  "version": "0.0.0",' \
+    '  "lockfileVersion": 3,' '  "requires": true,' '  "packages": {' \
+    '    "": { "name": "hook-fixture-client", "version": "0.0.0", "dependencies": { "minimatch": "*" } },' \
+    "    \"node_modules/minimatch\": { \"version\": \"$1\", \"resolved\": \"https://registry.npmjs.org/minimatch/-/minimatch-$1.tgz\" }" \
+    '  }' '}'
+}
+client_lock 11.0.10 >client/package-lock.json
 printf '%s\n' '/target' '/fuzz/target' 'client/node_modules/' >.gitignore
 cargo generate-lockfile -q
 cargo generate-lockfile -q --manifest-path fuzz/Cargo.toml
@@ -374,6 +387,57 @@ plant_yanked . hook-fixture 0.1.0 && quick -m "Depend on a yanked version"
 push refuse "a yanked crate version in Cargo.lock" "Warning:   yanked"
 plant_yanked fuzz hook-fixture-fuzz 0.0.0 && quick -m "Fuzz with a yanked version"
 push refuse "a yanked crate version in fuzz/Cargo.lock" "Warning:   yanked"
+
+# An npm version a known advisory covers refuses the push: scripts/gate.sh
+# npm-audit runs osv-scanner over every tracked JavaScript lockfile. The
+# needles are rows of osv-scanner's table, which it prints only for an
+# advisory no ignore entry filters out.
+client_lock 10.2.6 >client/package-lock.json
+git add client/package-lock.json && quick -m "Lock an advised minimatch"
+push refuse "an advised npm version in client/package-lock.json" "https://osv.dev/GHSA-g3hv-75wg-m249"
+mkdir -p tools && client_lock 10.2.6 >tools/package-lock.json
+git add tools/package-lock.json && quick -m "Lock an advised minimatch elsewhere"
+push refuse "an advised npm version in another tracked lockfile" "https://osv.dev/GHSA-g3hv-75wg-m249"
+# With another lockfile left to scan, so the refusal is the gate's own
+# check and not osv-scanner finding nothing to read.
+git rm -q client/package-lock.json
+mkdir -p tools && client_lock 11.0.10 >tools/package-lock.json && git add tools/package-lock.json
+quick -m "Move the client lockfile out of client/"
+push refuse "client/package-lock.json not tracked" "client/package-lock.json is not tracked"
+
+# osv_ignore <id> <effectiveUntil> <reason>: one osv-scanner.toml entry.
+osv_ignore() {
+  printf '%s\n' '[[IgnoredVulns]]' "id = \"$1\"" "effectiveUntil = $2" "reason = \"$3\"" ''
+}
+# An entry in force filters its advisory out; an expired one does not.
+client_lock 10.2.6 >client/package-lock.json
+{ osv_ignore GHSA-g3hv-75wg-m249 2099-01-01 "in force"
+  osv_ignore GHSA-c859-jr93-m5j4 2026-01-01 "expired"; } >client/osv-scanner.toml
+git add client && quick -m "Ignore one advisory, with an expired entry for the other"
+push refuse "an entry in force filters its advisory out" "filtered out because: in force"
+client_lock 10.2.6 >client/package-lock.json
+{ osv_ignore GHSA-g3hv-75wg-m249 2026-01-01 "expired"
+  osv_ignore GHSA-c859-jr93-m5j4 2026-01-01 "expired"; } >client/osv-scanner.toml
+git add client && quick -m "Ignore both advisories with expired entries"
+push refuse "an expired ignore entry filters nothing" "https://osv.dev/GHSA-g3hv-75wg-m249"
+# An entry that matches nothing the lockfile resolves is stale: the
+# advisory was fixed, and the entry would hide its return.
+osv_ignore GHSA-g3hv-75wg-m249 2099-01-01 "stale" >client/osv-scanner.toml
+git add client && quick -m "Keep an ignore entry after the fix"
+push refuse "an ignore entry that matches nothing" "has unused ignores"
+# osv-scanner reads an osv-scanner.toml only beside a lockfile it scans.
+mkdir -p tools && osv_ignore GHSA-g3hv-75wg-m249 2099-01-01 "unread" >tools/osv-scanner.toml
+git add tools && quick -m "Add an ignore file beside no lockfile"
+push refuse "an osv-scanner.toml beside no lockfile" "sits beside no tracked lockfile"
+# Another osv-scanner release reads the same files differently, so the gate
+# runs only the one it names.
+mkdir -p "$work/old-osv"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "osv-scanner version: 2.7.0"' >"$work/old-osv/osv-scanner"
+chmod +x "$work/old-osv/osv-scanner"
+echo n >notes.txt && git add notes.txt && quick -m "Add a note"
+if PATH="$work/old-osv:$PATH" git push -q origin "HEAD:refs/heads/case-$n" >"$work/out" 2>&1; then got=accept; else got=refuse; fi
+result refuse "another osv-scanner release on PATH" "$got" "osv-scanner 2.7.0 is on PATH; the gate runs $(scripts/gate.sh osv-scanner-pin | cut -d' ' -f1)"
+reset "$base"
 
 # A branch that exists on the remote and has merged the remote's main. The
 # commits main brought are the remote's own: on GitHub a squash merge is

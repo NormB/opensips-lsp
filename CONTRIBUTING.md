@@ -34,7 +34,36 @@ That audit refuses a known vulnerability, an unmaintained crate and a
 version yanked from crates.io; CI runs the same `scripts/gate.sh audit`.
 A crate's maintainers can yank a version after it lands, so a push of
 an unchanged tree can fail it: move off the version with `cargo update -p <crate>`.
+Last, the push hook runs osv-scanner over every tracked JavaScript
+lockfile, `client/package-lock.json` among them, and refuses a known
+vulnerability; CI's npm-audit job runs the same
+`scripts/gate.sh npm-audit`. An advisory published after a version
+lands fails an unchanged tree the same way: move off the version in
+`client/`.
 `scripts/test-hooks.sh` tests the hooks themselves.
+
+The gate runs one osv-scanner release, which `scripts/gate.sh
+osv-scanner-pin` prints with the sha256 of the Linux x86-64 binary.
+Download that release's binary for your platform from
+<https://github.com/google/osv-scanner/releases>, check it against the
+release's `osv-scanner_SHA256SUMS`, and put it on your `PATH` as
+`osv-scanner`.
+
+When no fixed version can be used and the project is not affected, an
+`[[IgnoredVulns]]` entry in an `osv-scanner.toml` beside the lockfile
+records that, and osv-scanner and the OpenSSF Scorecard honor it:
+
+```toml
+[[IgnoredVulns]]
+id = "GHSA-xxxx-xxxx-xxxx"
+effectiveUntil = 2027-03-01
+reason = "Why the project is not affected, naming the versions read."
+```
+
+osv-scanner stops applying the entry on its `effectiveUntil` date.
+`tests/osv_scanner_config_test.rs` refuses an entry without a date or
+a reason, and the gate refuses an entry that matches nothing, so the
+entry goes once the version is fixed.
 
 The tests need the proof environment. Write it once where the gate
 reads it:
@@ -45,8 +74,9 @@ scripts/proof-env.sh > "$(git rev-parse --git-common-dir)/env.sh"
 
 ```sh
 scripts/gate.sh commit         # rustfmt check, clippy, the full suite
-scripts/gate.sh push           # rustdoc, MSRV, client, cargo audit
+scripts/gate.sh push           # rustdoc, MSRV, client, both audits
 scripts/gate.sh audit          # cargo audit of both lock files
+scripts/gate.sh npm-audit      # osv-scanner over the JavaScript lockfiles
 scripts/fmt.sh fix             # format with the pinned nightly
 ```
 

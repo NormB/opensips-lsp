@@ -57,11 +57,12 @@ minimatch 11.0.10. Neither that advisory nor
 (`minimatch.escape()`, fixed in 11.0.8) covers that release, so the
 ignore entry in `client/osv-scanner.toml` is gone.
 
-`tests/npm_advisory_test.rs` checks the lockfiles against both
-advisories. It fails if a lockfile resolves an affected minimatch again
-without an ignore entry that gives a reason and an end date, when
-another package depends on minimatch, or when a pattern that reaches
-minimatch stops being a constant.
+CI's npm-audit job and the push hook run osv-scanner over every
+tracked JavaScript lockfile (`scripts/gate.sh npm-audit`). They fail on
+any advisory in [osv.dev](https://osv.dev/) that covers a locked
+version, these two included, unless an ignore entry in force says why
+the project is not affected. `CONTRIBUTING.md` describes the entry and
+the checks on it.
 
 ## Verifying a release
 

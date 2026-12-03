@@ -146,6 +146,35 @@ jobs:
         run: cargo install cargo-audit --locked
       - run: scripts/gate.sh audit
 
+  npm-audit:
+    name: Advisories (osv-scanner, JavaScript lockfiles)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The VS Code extension ships the client's runtime node_modules, so an
+      # advised version in client/package-lock.json reaches every user.
+      # scripts/gate.sh npm-audit is the rule the pre-push hook runs too:
+      # osv-scanner over every tracked JavaScript lockfile, refusing a known
+      # vulnerability and an osv-scanner.toml entry that matches nothing.
+      # The gate names the osv-scanner release and its sha256, so this job,
+      # the hooks job and a local push run the same one. It comes with the
+      # job's token (tests/workflow_downloads_test.rs).
+      - name: install osv-scanner, pinned by sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r version sha256 < <(scripts/gate.sh osv-scanner-pin)
+          gh release download "v$version" --repo google/osv-scanner \
+            --pattern osv-scanner_linux_amd64 --dir "$RUNNER_TEMP"
+          echo "$sha256  $RUNNER_TEMP/osv-scanner_linux_amd64" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 0755 "$RUNNER_TEMP/osv-scanner_linux_amd64" "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: scripts/gate.sh npm-audit
+
   msrv:
     name: MSRV (rust-version in Cargo.toml)
     runs-on: ubuntu-24.04
@@ -272,13 +301,23 @@ jobs:
           toolchain: stable
           components: clippy
       # the hooks run scripts/gate.sh, which needs the rustfmt nightly, the
-      # MSRV toolchain and cargo-audit; the hooks' tests run them on a
-      # stand-in crate
+      # MSRV toolchain, cargo-audit and osv-scanner; the hooks' tests run
+      # them on a stand-in crate
       - name: install what the gate runs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           rustup toolchain install "$(scripts/fmt.sh toolchain)" --profile minimal --component rustfmt
           rustup toolchain install "$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)" --profile minimal
           cargo install cargo-audit --locked
+          read -r version sha256 < <(scripts/gate.sh osv-scanner-pin)
+          gh release download "v$version" --repo google/osv-scanner \
+            --pattern osv-scanner_linux_amd64 --dir "$RUNNER_TEMP"
+          echo "$sha256  $RUNNER_TEMP/osv-scanner_linux_amd64" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 0755 "$RUNNER_TEMP/osv-scanner_linux_amd64" "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: scripts/test-hooks.sh
 
   # The release builds the macOS servers on a fixed image, and only a
@@ -337,7 +376,7 @@ jobs:
   # Aggregate gate for branch protection: one required context.
   ci-success:
     name: CI success
-    needs: [rust, client, grammar, grammar-sanitizers, audit, msrv, actionlint, fuzz, hooks, macos-servers]
+    needs: [rust, client, grammar, grammar-sanitizers, audit, npm-audit, msrv, actionlint, fuzz, hooks, macos-servers]
     runs-on: ubuntu-24.04
     steps:
       - run: echo "all CI jobs green"
