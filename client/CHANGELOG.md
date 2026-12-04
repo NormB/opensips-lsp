@@ -2,6 +2,22 @@
 
 All notable changes to the OpenSIPS Routing Script extension.
 
+## [0.28.8] — 2026-12-04
+
+### Changed
+
+- **The extension page has a section for each editor capability.**
+  - Effect: go to definition, document symbols, folding and highlights
+    each have their own heading.
+
+### Fixed
+
+- **An edit to OpenSIPS C or grammar sources now refreshes the cache.**
+  - Was: edits to `cfg.y`, `cfg.lex`, `route.c`, module C sources or
+    `lib/` kept serving the old harvest.
+  - Effect: the cache key covers every file the harvest reads.
+  - Docs: [Caching](https://github.com/NormB/opensips-lsp/blob/main/docs/ADMIN.md#caching).
+
 ## [0.28.7] — 2026-12-02
 
 ### Changed
