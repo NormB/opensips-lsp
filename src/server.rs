@@ -1536,7 +1536,9 @@ impl LanguageServer for Backend {
             core.functions.is_empty() && core.params.is_empty() && core.pvars.is_empty()
         };
         if builtin {
-            let mut core = catalog::builtin_core().core.clone();
+            // the vendored entries carry no text: each shows its note
+            // and a link to its section of the manual
+            let mut core = catalog::builtin_core_shown();
             if *read_lock(&self.version_in_hints) {
                 // the core catalogue is one vendored artefact: it names
                 // its OWN release, not the module release in use
@@ -1578,6 +1580,7 @@ impl LanguageServer for Backend {
                 None => catalog::builtin_modules().clone(),
             };
             let mut modules = chosen.modules;
+            catalog::link_modules(&mut modules, &chosen.version);
             if *read_lock(&self.version_in_hints) {
                 let note = catalog::version_note("module", &chosen.version);
                 catalog::note_modules(&mut modules, &note);

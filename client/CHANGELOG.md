@@ -2,6 +2,18 @@
 
 All notable changes to the OpenSIPS Routing Script extension.
 
+## [0.28.9] — 2026-12-05
+
+### Changed
+
+- **Built-in hovers link to docs.opensips.org instead of quoting the
+  OpenSIPS docs.**
+  - Effect: hover and completion show the name, the type or signature,
+    and a link to the entry's documentation.
+  - Limit: with `opensipsSrc` set, hovers show the text of your own
+    source tree, as before.
+  - Docs: [Hover, go to definition, document symbols](https://github.com/NormB/opensips-lsp/blob/main/docs/FEATURES.md#hover-go-to-definition-document-symbols).
+
 ## [0.28.8] — 2026-12-04
 
 ### Changed

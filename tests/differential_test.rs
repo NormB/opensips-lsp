@@ -570,7 +570,7 @@ fn the_catalogue_carries_exactly_the_aliases_the_c_sources_define() {
                 .flat_map(|m| {
                     m.functions
                         .iter()
-                        .filter(|f| f.doc.starts_with("Alias of `"))
+                        .filter(|f| f.note.starts_with("Alias of `"))
                         .map(move |f| format!("{}::{} {}", m.name, f.name, f.detail))
                 })
                 .collect();

@@ -23,6 +23,7 @@ fn sample() -> (Vec<ModuleDoc>, CoreDocs) {
                 name: "fr_timeout".into(),
                 detail: "integer".into(),
                 doc: "d".into(),
+                ..Default::default()
             }],
             functions: vec![],
         }],
@@ -31,6 +32,7 @@ fn sample() -> (Vec<ModuleDoc>, CoreDocs) {
                 name: "cache_store".into(),
                 detail: "sig".into(),
                 doc: "d".into(),
+                ..Default::default()
             }],
             params: vec![],
             pvars: vec![],

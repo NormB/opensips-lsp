@@ -18,11 +18,13 @@ fn catalog() -> Vec<ModuleDoc> {
                 name: "fr_timeout".into(),
                 detail: "integer".into(),
                 doc: "Final response timeout.".into(),
+                ..Default::default()
             }],
             functions: vec![Item {
                 name: "t_relay".into(),
                 detail: "t_relay([flags],[outbound_proxy])".into(),
                 doc: "Relay statefully.".into(),
+                ..Default::default()
             }],
         },
         ModuleDoc {
@@ -31,11 +33,13 @@ fn catalog() -> Vec<ModuleDoc> {
                 name: "kv_bucket".into(),
                 detail: "string".into(),
                 doc: "Bucket name.".into(),
+                ..Default::default()
             }],
             functions: vec![Item {
                 name: "nats_kv_get".into(),
                 detail: "nats_kv_get(bucket, key, value_pvar)".into(),
                 doc: "Gets a value.".into(),
+                ..Default::default()
             }],
         },
     ]
@@ -190,31 +194,37 @@ fn core() -> CoreDocs {
             name: "cache_store".into(),
             detail: "cache_store(storage_id, attribute, value, [timeout])".into(),
             doc: "Stores a value.".into(),
+            ..Default::default()
         }],
         params: vec![Item {
             name: "advertised_address".into(),
             detail: "core parameter".into(),
             doc: "Address advertised in Via.".into(),
+            ..Default::default()
         }],
         pvars: vec![Item {
             name: "$ru".into(),
             detail: "Request URI".into(),
             doc: "The full request URI.".into(),
+            ..Default::default()
         }],
         statements: vec![Item {
             name: "if".into(),
             detail: "control statement".into(),
             doc: "Chooses between two paths.".into(),
+            ..Default::default()
         }],
         routes: vec![Item {
             name: "startup_route".into(),
             detail: "route type".into(),
             doc: "Runs once at startup.".into(),
+            ..Default::default()
         }],
         socket_modifiers: vec![Item {
             name: "use_workers".into(),
             detail: "socket modifier — `use_workers n`".into(),
             doc: "Workers for this socket only.".into(),
+            ..Default::default()
         }],
         log_levels: vec!["L_INFO".into(), "L_DBG".into()],
     }
@@ -392,6 +402,7 @@ fn sig_catalog() -> Vec<ModuleDoc> {
             name: "t_relay".into(),
             detail: "t_relay([flags], [next_hop])".into(),
             doc: "Relays the transaction.".into(),
+            ..Default::default()
         }],
     }]
 }
@@ -413,6 +424,7 @@ fn signature_at_finds_active_parameter() {
             name: "xlog".into(),
             detail: "xlog([level], format)".into(),
             doc: String::new(),
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -467,6 +479,7 @@ fn completions_dedup_prefers_richer_items() {
             name: "xlog".into(),
             detail: "xlog([level], format)".into(),
             doc: "Logs.".into(),
+            ..Default::default()
         }],
         ..Default::default()
     };
@@ -1595,6 +1608,7 @@ fn a_module_documenting_no_parameters_at_all_stays_silent() {
         name: "rpc_timeout".into(),
         detail: "integer".into(),
         doc: String::new(),
+        ..Default::default()
     });
     assert_eq!(
         logic::catalog_diagnostics(&cat, &origin, text).len(),
@@ -1611,6 +1625,7 @@ fn a_module_documenting_no_parameters_at_all_stays_silent() {
             name: "is_method".into(),
             detail: String::new(),
             doc: String::new(),
+            ..Default::default()
         }],
     }];
     assert_eq!(

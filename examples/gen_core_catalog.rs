@@ -3,11 +3,12 @@
 //!     cargo run --example gen_core_catalog -- <tree> <version> > src/core_builtin.json
 //!
 //! The result is vendored so core-language completion works before the
-//! user has configured anything.  A test asserts the vendored file
-//! still equals a fresh harvest of the pinned tree, so it cannot drift.
+//! user has configured anything. It holds names, details, notes and a
+//! link to docs.opensips.org per entry, never the manual's text: see
+//! `catalog::vendor_core`. A test asserts the vendored file still
+//! equals `vendor_core` of the pinned tree, so it cannot drift.
 #![deny(clippy::unwrap_used)]
 
-use opensips_lsp::catalog::BuiltinCore;
 use std::path::Path;
 
 fn main() {
@@ -18,8 +19,7 @@ fn main() {
     let version = args
         .next()
         .expect("usage: gen_core_catalog <tree> <version>");
-    let core = opensips_lsp::catalog::harvest_core(Path::new(&tree));
-    let out = BuiltinCore { version, core };
+    let out = opensips_lsp::catalog::vendor_core(Path::new(&tree), &version);
     println!(
         "{}",
         serde_json::to_string_pretty(&out).expect("a catalog of strings serializes to JSON")

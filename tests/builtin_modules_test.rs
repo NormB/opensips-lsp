@@ -86,14 +86,15 @@ fn the_provenance_note_names_its_catalogue_and_release() {
     assert!(note.contains("opensipsSrc"), "{note:?}");
 }
 
-/// The freshness gate: the vendored file must still equal a harvest of
-/// every pinned tree it claims to cover.
+/// The freshness gate: the vendored file must still equal what the
+/// generator writes for every pinned tree it claims to cover.
 ///
 /// `versioned_catalog_test.rs` proves that base-plus-deltas is a
 /// lossless encoding, building one from the trees at test time. That
 /// says nothing about the file actually SHIPPED — which is what a
 /// user gets, and what goes stale. This reads the vendored file and
-/// holds it against every release it names.
+/// holds it against `vendor_versioned`, the function the generator
+/// runs, release by release.
 ///
 /// Regenerate with
 /// `cargo run --example gen_versioned_catalog -- $(echo "$OPENSIPS_LSP_TEST_TREES" | tr , " ") > src/modules_builtin.json`.
@@ -118,11 +119,12 @@ fn the_vendored_module_catalogue_matches_a_fresh_harvest_of_every_pinned_tree() 
         "the vendored catalogue covers different releases than the proof environment provides"
     );
 
-    for (version, tree) in &trees {
-        let mut fresh = catalog::harvest_tree(tree);
-        // the vendored file is stored canonically; a harvest must be
-        // put in the same order before equality means anything
-        catalog::canonicalize(&mut fresh);
+    let fresh_all = catalog::vendor_versioned(&trees)
+        .unwrap_or_else(|e| panic!("the pinned trees must vendor: {e}"));
+    for (version, _) in &trees {
+        let fresh = fresh_all
+            .at(version)
+            .unwrap_or_else(|| panic!("{version} must resolve from a fresh vendoring"));
         let got = vendored
             .at(version)
             .unwrap_or_else(|| panic!("{version} must resolve from the vendored file"));

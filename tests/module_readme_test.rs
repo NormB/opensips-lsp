@@ -127,7 +127,7 @@ const REAL_SHAPE: &str = r#"# rtpengine Module
 
 #### rtpengine_sock (string)
 
-Definition of socket(s) used to connect to a proxy.
+Where the media proxy listens.
 
 ```opensips title="Set rtpengine_sock parameter"
 ...
@@ -359,6 +359,36 @@ fn argument_parentheses_and_overloads_are_one_function() {
         got,
         vec![
             ("json_link", "json_link($json(dest_id), $json(source_id))"),
+            ("record_route", "record_route() and record_route(string)"),
+        ]
+    );
+}
+
+/// The signature ends at the argument list that closes it: a heading's
+/// trailing `or`, comma or stray `)` is not part of it. Two overloads in
+/// one heading still keep both.
+#[test]
+fn text_after_the_last_signature_is_not_part_of_it() {
+    let md = "### Exported Functions\n\n\
+              #### call_transfer(leg, destination) or\n\nBlind.\n\n\
+              #### add_rcv_param([flag]),\n\nAdd.\n\n\
+              #### json_merge(main_json_var,patch_json_var,output_var))\n\nMerge.\n\n\
+              #### record_route() and record_route(string)\n\nAdd a Record-Route.\n";
+    let m = catalog::parse_readme_md("m", md).expect("parses");
+    let got: Vec<(&str, &str)> = m
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f.detail.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("call_transfer", "call_transfer(leg, destination)"),
+            ("add_rcv_param", "add_rcv_param([flag])"),
+            (
+                "json_merge",
+                "json_merge(main_json_var,patch_json_var,output_var)"
+            ),
             ("record_route", "record_route() and record_route(string)"),
         ]
     );

@@ -15,16 +15,19 @@ extension and it just works.
   `Parameter <fr_timeot> not found in module <tm> - can't set`.
 - **Completion that knows context**
   - `loadmodule "` → every module in your source tree
-  - `modparam("tm", "` → tm's parameters, with their documentation
+  - `modparam("tm", "` → tm's parameters, with their types
   - inside a route → exported functions of the modules you loaded,
     plus core functions, parameters, route names, and keywords
-  - `$` → pseudo-variables (`$ru`, `$si`, …) with descriptions
+  - `$` → pseudo-variables (`$ru`, `$si`, …), each linked to its
+    documentation
   - `include_file "` → the configuration files and directories beside
     the file you are editing
   - functions insert as snippets — the cursor lands between the
     parentheses
-- **Hover documentation** for functions, parameters, modules, and
-  pseudo-variables, harvested from OpenSIPS's own docs.
+- **Hover** for functions, parameters, modules, and pseudo-variables:
+  the name, type or signature, and a link to the entry's section on
+  docs.opensips.org. With `opensipsSrc` set, hover shows the text of
+  that source tree's own documentation.
 - **Go to definition** — Ctrl+Click `route(name)` to jump to its
   definition, even into an `include_file`.
 - **Document symbols** — Ctrl+Shift+O lists every route block with its

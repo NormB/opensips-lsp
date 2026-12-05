@@ -103,18 +103,20 @@ every time you save.
 - Type `loadmodule "` — a list of every module appears. Keep typing
   to filter, press **Enter** to accept.
 - Type `modparam("tm", "` — the list shows only tm's parameters,
-  each with its documentation.
+  each with its type.
 - Inside a route, type the first letters of a function
   (`t_re…` → `t_relay`) — functions of the modules you loaded, plus
   core functions, appear with their signatures.
-- Type `$` — pseudo-variables (`$ru`, `$si`, …) with descriptions.
+- Type `$` — pseudo-variables (`$ru`, `$si`, …), each linked to its
+  documentation.
 - If a list ever disappears, press **Ctrl+Space** to bring it back.
 
-This all works before you configure anything. The extension ships
-documentation harvested from OpenSIPS 4.0.2 — the core language
+This all works before you configure anything. The extension ships the
+names, types and signatures of OpenSIPS 4.0.2 — the core language
 (`log_level` and the other globals, core functions, pseudo-variables)
 and all 193 documented modules with their functions and parameters —
-and hover tells you which version an entry came from.
+and each hover links to that entry's documentation on
+docs.opensips.org, for the version it came from.
 
 Set **Opensips Lsp: Opensips Src** (in the same Settings page) to a
 folder containing the OpenSIPS source code matching your version when
@@ -125,7 +127,7 @@ is the point: mixing two versions is worse than either.
 ### Reading and moving around
 
 - **Hover** the mouse over any function, parameter, or `$variable`
-  to read what it does.
+  to see its signature or type, and a link to its documentation.
 - **Ctrl+Click** on a route name inside `route(name)` to jump to
   where that route is defined.
 - Press **Ctrl+Shift+O** to see every route in the file and jump

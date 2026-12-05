@@ -5,9 +5,8 @@
 //! WHEN a reader hovers the parameter,
 //! THEN they get all three.
 //!
-//! They got the first paragraph. `db_default_url` hovered "The
-//! default DB URL used by modules when no per-module URL is
-//! configured" and stopped — so the one thing a reader actually needs
+//! They got the first paragraph. `db_default_url` hovered its one-line
+//! description and stopped — so the one thing a reader actually needs
 //! from it, the URL FORMAT, was in the example block that the parse
 //! dropped. Across the page that was 68 of 75 defaults and 96 of 99
 //! examples, thrown away.
@@ -26,7 +25,7 @@ const PAGE: &str = r#"# Core parameters
 
 ### db_default_url
 
-The default DB URL used by modules when no per-module URL is configured.
+The database URL a module uses when it sets none of its own.
 
 Default value is `NULL` (not defined).
 
@@ -120,7 +119,7 @@ fn the_description_is_still_first() {
     let got = catalog::parse_core_params_md(PAGE).expect("parses");
     let db = param(&got, "db_default_url");
     assert!(
-        db.doc.starts_with("The default DB URL"),
+        db.doc.starts_with("The database URL"),
         "a hover opens with what the setting is, not with an example: {:?}",
         db.doc
     );

@@ -15,6 +15,7 @@ fn one_module() -> Vec<ModuleDoc> {
             name: "user_column".to_string(),
             detail: "string".to_string(),
             doc: String::new(),
+            ..Default::default()
         }],
         functions: Vec::new(),
     }]

@@ -423,11 +423,13 @@ static const cmd_export_t cmds[]={
             name: "has_body_part".into(),
             detail: "has_body_part([mime])".into(),
             doc: "Check the body part.".into(),
+            ..Default::default()
         },
         Item {
             name: "is_privacy".into(),
             detail: "is_privacy(privacy_type)".into(),
             doc: "Check Privacy.".into(),
+            ..Default::default()
         },
     ];
     let got: Vec<(String, String, String)> = catalog::function_aliases_from_c(c, &documented)

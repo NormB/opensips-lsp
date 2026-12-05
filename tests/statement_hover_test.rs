@@ -145,7 +145,7 @@ fn hovering_a_control_keyword_answers() {
 /// not have to hover to find out what a keyword is.
 #[test]
 fn keyword_completions_carry_their_documentation() {
-    let core = &opensips_lsp::catalog::builtin_core().core;
+    let core = &opensips_lsp::catalog::builtin_core_shown();
     let items = opensips_lsp::logic::completions_with_core(&[], core, "route {\n}\n", "    ");
     let mut checked = 0usize;
     for kw in ["if", "while", "switch", "for"] {
@@ -172,7 +172,7 @@ fn keyword_completions_carry_their_documentation() {
 /// to keep in step.
 #[test]
 fn every_offered_keyword_carries_documentation() {
-    let core = &opensips_lsp::catalog::builtin_core().core;
+    let core = &opensips_lsp::catalog::builtin_core_shown();
     let items = opensips_lsp::logic::completions_with_core(&[], core, "route {\n}\n", "    ");
     let keywords: std::collections::BTreeSet<&str> = items
         .iter()
@@ -305,7 +305,7 @@ fn every_offered_keyword_reaches_the_popup_with_its_text() {
         .collect();
     assert!(keywords.len() >= 10, "control: {keywords:?}");
 
-    let core = &opensips_lsp::catalog::builtin_core().core;
+    let core = &opensips_lsp::catalog::builtin_core_shown();
     let items = opensips_lsp::logic::completions_with_core(&[], core, "route {\n}\n", "    ");
 
     let mut blank: Vec<String> = Vec::new();

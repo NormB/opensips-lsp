@@ -124,17 +124,17 @@ fn a_setting_the_manual_never_mentions_is_still_offered() {
             .find(|p| p.name == name)
             .unwrap_or_else(|| panic!("`{name} = 3` is accepted and offers nothing"));
         assert!(
-            it.doc.to_lowercase().contains("no manual page describes"),
+            it.note.to_lowercase().contains("no manual page describes"),
             "it must say the manual is silent rather than invent a description: \
              {:?}",
-            it.doc
+            it.note
         );
     }
 }
 
 #[test]
 fn a_script_call_the_manual_never_mentions_is_still_offered() {
-    let core = &opensips_lsp::catalog::builtin_core().core;
+    let core = &opensips_lsp::catalog::builtin_core_shown();
     for name in ["xdbg", "error"] {
         let it = core
             .functions
@@ -151,18 +151,15 @@ fn the_manual_wins_wherever_it_speaks() {
     let core = &opensips_lsp::catalog::builtin_core().core;
     let listen = core.params.iter().find(|p| p.name == "socket").unwrap();
     assert!(
-        !listen
-            .doc
-            .to_lowercase()
-            .contains("no manual page describes"),
-        "`socket` is documented at length; a note must not have replaced it"
+        listen.note.is_empty() && !listen.link.is_empty(),
+        "`socket` is documented at length; a note must not have replaced its link: {listen:?}"
     );
     // POSITIVE CONTROL: the notes do exist somewhere, so this is not
     // passing because nothing was generated at all.
     assert!(
         core.params
             .iter()
-            .any(|p| p.doc.to_lowercase().contains("no manual page describes")),
+            .any(|p| p.note.to_lowercase().contains("no manual page describes")),
         "no note was generated anywhere — the reconciliation did not run"
     );
 }
