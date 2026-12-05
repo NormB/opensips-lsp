@@ -237,13 +237,29 @@ Documentation-catalog cache directory.
 Harvest results are cached per source tree under
 `$XDG_CACHE_HOME/opensips-lsp` (or `~/.cache/opensips-lsp`), keyed by
 a fingerprint of the tree's path plus a manifest (path, size, mtime)
-of every file the harvest reads — module READMEs, docbook admin
-pages, and the core manual pages. Editing, adding, or removing any of
-them invalidates the cache automatically; a schema version folded
-into the key also invalidates caches written by older server builds.
-The readiness log message says `, cached` on a hit. Override the
-location with the `OPENSIPS_LSP_CACHE_DIR` environment variable
-(env-only knob); delete the directory to force a re-harvest.
+of every file the harvest reads, by path under the tree's root:
+
+- each module's documentation: `modules/*/README.md` and the docbook
+  admin guide `modules/*/doc/*_admin.xml`;
+- each module's C sources and headers (`*.c` and `*.h`, at any depth
+  under the module's directory), where its parameter tables and
+  function aliases are read from;
+- the C sources and headers under `lib/`, where the parameter-table
+  macros some modules use are defined;
+- the core manual pages `docs/manual/Script-CoreFunctions.md`,
+  `docs/manual/Script-CoreParameters.md`, `docs/manual/Script-CoreVar.md`,
+  `docs/manual/Script-Routes.md`, `docs/manual/Script-Statements.md`
+  and `docs/manual/Script-Async.md`;
+- the grammar `cfg.y` and the lexer `cfg.lex`, which decide the core
+  names and socket modifiers the configuration language accepts;
+- `route.c`, where the log-level names are read from.
+
+Editing, adding, or removing any of these files invalidates the cache
+automatically; a schema version folded into the key also invalidates
+caches written by older server builds. The readiness log message says
+`, cached` on a hit. Override the location with the
+`OPENSIPS_LSP_CACHE_DIR` environment variable (env-only knob); delete
+the directory to force a re-harvest.
 
 ### Data handling
 
@@ -304,10 +320,10 @@ modules. Core functions and parameters also come from the tree
 
 #### Completion looks stale after I updated the source tree
 
-Doc edits are picked up automatically (the fingerprint tracks the
-harvested files themselves) but only at server start — restart the
-server (in VS Code: reload the window) after changing the tree, or
-delete the cache directory (see Caching) to be certain.
+Edits to the files the harvest reads (listed under Caching) are picked
+up automatically, but only at server start — restart the server (in
+VS Code: reload the window) after changing the tree, or delete the
+cache directory (see Caching) to be certain.
 
 ### License
 

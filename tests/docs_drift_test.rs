@@ -659,3 +659,60 @@ fn the_built_in_core_catalogue_is_documented_where_a_new_user_reads() {
          documented without configuring anything: {missing:?}"
     );
 }
+
+/// The text of the `### Caching` section of docs/ADMIN.md, up to the
+/// next heading.
+fn caching_section() -> String {
+    let admin = read("docs/ADMIN.md");
+    let section: Vec<&str> = admin
+        .lines()
+        .skip_while(|l| *l != "### Caching")
+        .skip(1)
+        .take_while(|l| !l.starts_with('#'))
+        .collect();
+    assert!(
+        !section.is_empty(),
+        "docs/ADMIN.md has no `### Caching` section"
+    );
+    section.join("\n")
+}
+
+/// Every input of the harvest cache's fingerprint, as docs/ADMIN.md
+/// names it: each built from the constants `tree_fingerprint` reads,
+/// so a file the fingerprint starts to stat is a file the page has to
+/// name.
+fn fingerprint_inputs() -> Vec<String> {
+    use opensips_lsp::catalog::{
+        ADMIN_DOC_SUFFIX, C_HEADER_EXT, C_SOURCE_EXT, CORE_FILES, LIB_DIR, MODULE_DOC_DIR,
+        MODULE_README, MODULES_DIR,
+    };
+    let mut inputs = vec![
+        format!("`{MODULES_DIR}/*/{MODULE_README}`"),
+        format!("`{MODULES_DIR}/*/{MODULE_DOC_DIR}/*{ADMIN_DOC_SUFFIX}`"),
+        format!("`*.{C_SOURCE_EXT}`"),
+        format!("`*.{C_HEADER_EXT}`"),
+        format!("`{LIB_DIR}/`"),
+    ];
+    inputs.extend(CORE_FILES.iter().map(|f| format!("`{f}`")));
+    inputs
+}
+
+/// The Caching section says which edits invalidate a cached harvest.
+/// From 0.28.8 the fingerprint stats the grammar, the lexer, `route.c`
+/// and the C sources too, while the section still named the module
+/// documentation and the manual pages only: a reader who edited `cfg.y`
+/// had no way to learn that the cache would notice.
+#[test]
+fn the_caching_section_names_every_fingerprint_input() {
+    let section = caching_section();
+    let missing: Vec<String> = fingerprint_inputs()
+        .into_iter()
+        .filter(|input| !section.contains(input.as_str()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the harvest cache's fingerprint stats these, but the Caching section of \
+         docs/ADMIN.md does not name them:\n  {}",
+        missing.join("\n  ")
+    );
+}
