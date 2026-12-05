@@ -546,6 +546,29 @@ fn collect_entry_macros(files: &[PathBuf]) -> BTreeMap<String, String> {
     out
 }
 
+/// The directory under a tree's root that holds one directory per module.
+pub const MODULES_DIR: &str = "modules";
+/// A module's 4.x markdown documentation, by name under its directory.
+pub const MODULE_README: &str = "README.md";
+/// The directory under a module's directory that holds its docbook.
+pub const MODULE_DOC_DIR: &str = "doc";
+/// The end of a module's docbook admin guide's name: `<module>_admin.xml`.
+pub const ADMIN_DOC_SUFFIX: &str = "_admin.xml";
+/// The directory under a tree's root whose C sources and headers define
+/// the parameter-table macros some modules use.
+pub const LIB_DIR: &str = "lib";
+/// The extension of the C sources the harvest reads.
+pub const C_SOURCE_EXT: &str = "c";
+/// The extension of the C headers the harvest reads.
+pub const C_HEADER_EXT: &str = "h";
+
+/// The docbook admin guide of the module `name` in `module_dir`.
+fn module_admin_doc(module_dir: &Path, name: &str) -> PathBuf {
+    module_dir
+        .join(MODULE_DOC_DIR)
+        .join(format!("{name}{ADMIN_DOC_SUFFIX}"))
+}
+
 /// Every C source under `root`, plus its headers when asked.
 fn c_sources(root: &Path, headers: bool) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -558,8 +581,8 @@ fn c_sources(root: &Path, headers: bool) -> Vec<PathBuf> {
             let path = e.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|x| x == "c")
-                || (headers && path.extension().is_some_and(|x| x == "h"))
+            } else if path.extension().is_some_and(|x| x == C_SOURCE_EXT)
+                || (headers && path.extension().is_some_and(|x| x == C_HEADER_EXT))
             {
                 files.push(path);
             }
@@ -578,7 +601,7 @@ fn c_sources(root: &Path, headers: bool) -> Vec<PathBuf> {
 /// under-collecting warns at a configuration that is correct.
 pub fn param_names_from_c(module_dir: &Path, tree_root: &Path) -> ModuleCParams {
     let mut macro_files = c_sources(module_dir, true);
-    let lib = tree_root.join("lib");
+    let lib = tree_root.join(LIB_DIR);
     if lib.is_dir() {
         macro_files.extend(c_sources(&lib, true));
     }
@@ -629,7 +652,7 @@ fn reconcile_params_with_c(doc: &mut ModuleDoc, module_dir: &Path, tree_root: &P
 /// Harvest every module's admin docbook under an OpenSIPS source tree.
 pub fn harvest_tree(tree_root: &Path) -> Vec<ModuleDoc> {
     let mut out = Vec::new();
-    let modules = tree_root.join("modules");
+    let modules = tree_root.join(MODULES_DIR);
     let Ok(entries) = std::fs::read_dir(&modules) else {
         return out;
     };
@@ -638,14 +661,14 @@ pub fn harvest_tree(tree_root: &Path) -> Vec<ModuleDoc> {
         // 4.x markdown is the CURRENT documentation and wins; docbook
         // is the fallback for older trees (and for placeholder
         // READMEs carrying no exported sections).
-        let readme = e.path().join("README.md");
+        let readme = e.path().join(MODULE_README);
         let from_md = std::fs::read_to_string(&readme)
             .ok()
             .and_then(|md| parse_readme_md(&name, &md).ok());
         let picked = match &from_md {
             Some(m) if !m.params.is_empty() || !m.functions.is_empty() => Some(m.clone()),
             _ => {
-                let admin = e.path().join("doc").join(format!("{name}_admin.xml"));
+                let admin = module_admin_doc(&e.path(), &name);
                 std::fs::read_to_string(&admin)
                     .ok()
                     .and_then(|xml| parse_admin_xml(&name, &xml).ok())
@@ -2405,9 +2428,10 @@ pub const CACHE_SCHEMA_VERSION: u32 = 5;
 
 /// A content-aware change-detector for a source tree: canonical path,
 /// schema version, and a manifest of every file the harvest reads —
-/// `modules/*/README.md`, `modules/*/doc/*_admin.xml`, every module's C
-/// sources and headers, the headers under `lib/`, and [`CORE_FILES`] —
-/// as (path, size, mtime). In-place edits, additions, and removals of
+/// each module's [`MODULE_README`] and docbook admin guide
+/// ([`ADMIN_DOC_SUFFIX`]), every module's C sources and headers, the C
+/// sources and headers under [`LIB_DIR`], and [`CORE_FILES`] — as
+/// (path, size, mtime). In-place edits, additions, and removals of
 /// harvested files all change the fingerprint; directory mtimes are not
 /// consulted.
 pub fn tree_fingerprint(tree_root: &Path) -> String {
@@ -2434,17 +2458,17 @@ pub fn tree_fingerprint_at_schema(tree_root: &Path, schema: u32) -> String {
     };
     let canon = std::fs::canonicalize(tree_root).unwrap_or_else(|_| tree_root.to_path_buf());
     let mut files: Vec<PathBuf> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(canon.join("modules")) {
+    if let Ok(entries) = std::fs::read_dir(canon.join(MODULES_DIR)) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            files.push(e.path().join("README.md"));
-            files.push(e.path().join("doc").join(format!("{name}_admin.xml")));
+            files.push(e.path().join(MODULE_README));
+            files.push(module_admin_doc(&e.path(), &name));
             // the parameter tables and function aliases come from here
             files.extend(c_sources(&e.path(), true));
         }
     }
     // the parameter-table macros some modules use are defined here
-    files.extend(c_sources(&canon.join("lib"), true));
+    files.extend(c_sources(&canon.join(LIB_DIR), true));
     files.extend(CORE_FILES.iter().map(|f| canon.join(f)));
     files.sort();
     let mut raw = format!("v{schema}|{}", canon.display());
