@@ -35,14 +35,31 @@ impl CatalogOrigin {
 }
 
 /// One documented module symbol: a parameter or a function.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// The vendored catalogues hold `name`, `detail`, `note` and `link`
+/// only: the description text stays on docs.opensips.org, and `link`
+/// says where. `doc` is filled from a source tree the user configured,
+/// or, for a built-in entry, from `note` and `link` as it loads.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     /// Bare name (`kv_bucket`, `nats_kv_get`).
     pub name: String,
     /// Human detail: the param type (`string`) or function signature.
     pub detail: String,
-    /// First documentation paragraph, whitespace-collapsed.
+    /// What an editor shows for the entry: for a configured tree, the
+    /// note and the harvested description; for a built-in entry, the
+    /// note and the link. Never vendored.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub doc: String,
+    /// A sentence this server writes about the entry where the source
+    /// says nothing of it: an undocumented export, an alias.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Where docs.opensips.org documents the entry, relative to a
+    /// release's manual: `modules/tm/#func_t_relay`,
+    /// `script-corevar/#ru`. Empty when no page does.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub link: String,
 }
 
 /// The harvested documentation of one OpenSIPS module.
@@ -193,21 +210,38 @@ pub fn parse_admin_xml(module: &str, xml: &str) -> Result<ModuleDoc, ParseError>
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            // the site's anchor comes from the title, not the id
+            let titled = title.split('(').next().unwrap_or("");
+            let anchor = site_anchor(if site_anchor(titled).is_empty() {
+                pname
+            } else {
+                titled
+            });
             out.params.push(Item {
                 name: pname.to_string(),
                 detail,
                 doc: first_para(section),
+                link: module_link(module, &format!("param_{anchor}")),
+                ..Default::default()
             });
         }
     }
     for section in tree.descendants().filter(|n| is_function_section(*n)) {
         let doc = first_para(section);
-        for (name, detail) in documented_functions(section) {
+        let functions = documented_functions(section);
+        // one section, one anchor: the first function its title names
+        let link = functions
+            .first()
+            .map(|(first, _)| module_link(module, &format!("func_{first}")))
+            .unwrap_or_default();
+        for (name, detail) in functions {
             if !out.functions.iter().any(|f| f.name == name) {
                 out.functions.push(Item {
                     name,
                     detail,
                     doc: doc.clone(),
+                    link: link.clone(),
+                    ..Default::default()
                 });
             }
         }
@@ -641,10 +675,15 @@ fn reconcile_params_with_c(doc: &mut ModuleDoc, module_dir: &Path, tree_root: &P
         if doc.params.iter().any(|p| p.name == name) {
             continue;
         }
+        let note = format!("Exported by `{module}`; not documented in the module README.");
         doc.params.push(Item {
             name,
             detail: String::new(),
-            doc: format!("Exported by `{module}`; not documented in the module README."),
+            doc: note.clone(),
+            note,
+            // no section documents it, so its module's page is the
+            // nearest there is
+            link: module_link(&module, ""),
         });
     }
 }
@@ -731,13 +770,16 @@ pub fn function_aliases_from_c(c_src: &str, documented: &[Item]) -> Vec<Item> {
             Some(rest) => format!("{name}{rest}"),
             None => name.to_string(),
         };
+        let note = format!(
+            "Alias of `{}`: the C sources export both names with the same handler.",
+            of.name
+        );
         out.push(Item {
             name: name.to_string(),
             detail,
-            doc: format!(
-                "Alias of `{}`: the C sources export both names with the same handler. {}",
-                of.name, of.doc
-            ),
+            doc: format!("{note} {}", of.doc),
+            note,
+            link: of.link.clone(),
         });
     }
     out
@@ -898,6 +940,8 @@ pub fn parse_readme_md(module: &str, md: &str) -> Result<ModuleDoc, ParseError> 
         is_param: bool,
         /// each name with its own signature or type
         items: Vec<(String, String)>,
+        /// where the site documents the heading, shared by its items
+        link: String,
         lines: Vec<String>,
         /// the first paragraph is the summary; the rest is skipped
         finished: bool,
@@ -918,6 +962,8 @@ pub fn parse_readme_md(module: &str, md: &str) -> Result<ModuleDoc, ParseError> 
                     name,
                     detail,
                     doc: doc.clone(),
+                    link: p.link.clone(),
+                    ..Default::default()
                 };
                 if p.is_param {
                     out.params.push(item);
@@ -977,6 +1023,7 @@ pub fn parse_readme_md(module: &str, md: &str) -> Result<ModuleDoc, ParseError> 
                             .into_iter()
                             .map(|n| (n, detail.clone()))
                             .collect(),
+                        link: module_link(module, &format!("param_{}", site_anchor(name))),
                         lines: Vec::new(),
                         finished: false,
                     });
@@ -989,12 +1036,17 @@ pub fn parse_readme_md(module: &str, md: &str) -> Result<ModuleDoc, ParseError> 
                     if items.is_empty() && is_identifier(heading) {
                         items.push((heading.to_string(), heading.to_string()));
                     }
-                    cur = (!items.is_empty()).then(|| Pending {
-                        is_param: false,
-                        items,
-                        lines: Vec::new(),
-                        finished: false,
-                    });
+                    // one heading, one anchor: the first function it names
+                    cur = items
+                        .first()
+                        .map(|(first, _)| module_link(module, &format!("func_{first}")))
+                        .map(|link| Pending {
+                            is_param: false,
+                            items,
+                            link,
+                            lines: Vec::new(),
+                            finished: false,
+                        });
                 }
                 Section::Other => {}
             }
@@ -1090,8 +1142,10 @@ pub fn parse_core_functions_md(md: &str) -> Result<Vec<Item>, ParseError> {
             }
             Some(Item {
                 name: name.to_string(),
+                link: core_link(CORE_FUNCTIONS_PAGE, name),
                 detail: heading,
                 doc,
+                ..Default::default()
             })
         })
         .collect::<Vec<_>>())
@@ -1146,6 +1200,8 @@ pub fn parse_core_statements_md(md: &str) -> Result<Vec<Item>, ParseError> {
                 name,
                 detail: "control statement".to_string(),
                 doc,
+                link: core_link(STATEMENTS_PAGE, &heading_slug(heading, '-')),
+                ..Default::default()
             })
         })
         .collect();
@@ -1155,11 +1211,13 @@ pub fn parse_core_statements_md(md: &str) -> Result<Vec<Item>, ParseError> {
         let Some(owner) = out.iter().find(|s| &s.name == parent) else {
             continue;
         };
-        let doc = owner.doc.clone();
+        let (doc, link) = (owner.doc.clone(), owner.link.clone());
         out.push(Item {
             name: (*alias).to_string(),
             detail: format!("control statement — documented under `{parent}`"),
             doc,
+            link,
+            ..Default::default()
         });
     }
     Ok(out)
@@ -1236,6 +1294,8 @@ pub fn parse_core_async_md(md: &str) -> Result<Vec<Item>, ParseError> {
                 name: name.to_string(),
                 detail: "control statement".to_string(),
                 doc,
+                link: core_link(ASYNC_PAGE, &heading_slug(&heading, '-')),
+                ..Default::default()
             })
         })
         .collect())
@@ -1258,9 +1318,11 @@ pub fn parse_core_routes_md(md: &str) -> Result<Vec<Item>, ParseError> {
         .filter_map(|(heading, doc)| {
             let name = heading_keyword(&heading, &doc)?;
             Some(Item {
+                link: core_link(ROUTES_PAGE, &name),
                 name,
                 detail: "route type".to_string(),
                 doc,
+                ..Default::default()
             })
         })
         .collect();
@@ -1416,6 +1478,8 @@ pub fn parse_core_params_md(md: &str) -> Result<Vec<Item>, ParseError> {
                 name: name.to_string(),
                 detail: "core parameter".into(),
                 doc,
+                link: core_link(CORE_PARAMETERS_PAGE, name),
+                ..Default::default()
             })
         })
         .collect())
@@ -1607,7 +1671,7 @@ fn reconcile_core_with_grammar(core: &mut CoreDocs, cfg_y: &str, cfg_lex: &str) 
         });
         match documented {
             Some((d, is_function)) => {
-                let (doc, from) = (d.doc.clone(), d.name.clone());
+                let (doc, link, from) = (d.doc.clone(), d.link.clone(), d.name.clone());
                 for w in spellings.iter().filter(|w| **w != from) {
                     if core.params.iter().any(|p| &p.name == w)
                         || core.functions.iter().any(|f| &f.name == w)
@@ -1626,6 +1690,8 @@ fn reconcile_core_with_grammar(core: &mut CoreDocs, cfg_y: &str, cfg_lex: &str) 
                         name: w.clone(),
                         detail: format!("{kind} — the manual spells it `{from}`"),
                         doc: doc.clone(),
+                        link: link.clone(),
+                        ..Default::default()
                     };
                     if is_function {
                         new_functions.push(item);
@@ -1643,13 +1709,17 @@ fn reconcile_core_with_grammar(core: &mut CoreDocs, cfg_y: &str, cfg_lex: &str) 
                     new_functions.push(Item {
                         name: name.clone(),
                         detail: format!("core function — `{name}(...)`"),
-                        doc: note,
+                        doc: note.clone(),
+                        note,
+                        ..Default::default()
                     });
                 } else {
                     new_params.push(Item {
                         name: name.clone(),
                         detail: "core parameter".into(),
-                        doc: note,
+                        doc: note.clone(),
+                        note,
+                        ..Default::default()
                     });
                 }
             }
@@ -1743,6 +1813,8 @@ pub fn parse_socket_modifiers_md(md: &str) -> Vec<Item> {
             name: name.to_string(),
             detail: format!("socket modifier — `{form}`"),
             doc: sanitize_doc(desc),
+            link: core_link(CORE_PARAMETERS_PAGE, "socket"),
+            ..Default::default()
         });
     }
     out
@@ -1765,13 +1837,18 @@ pub fn harvest_socket_modifiers(tree_root: &Path) -> Vec<Item> {
                 .iter()
                 .find(|d| d.name == name)
                 .cloned()
-                .unwrap_or_else(|| Item {
-                    name: name.clone(),
-                    detail: "socket modifier".into(),
-                    doc: format!(
+                .unwrap_or_else(|| {
+                    let note = format!(
                         "The grammar accepts `{name}` on a `socket` line. The manual \
                          does not describe it."
-                    ),
+                    );
+                    Item {
+                        name: name.clone(),
+                        detail: "socket modifier".into(),
+                        doc: note.clone(),
+                        note,
+                        ..Default::default()
+                    }
                 })
         })
         .collect()
@@ -1836,6 +1913,7 @@ fn parse_core_var_kinds(md: &str) -> Vec<Item> {
     /// Heading, the text of its `**Naming**:` line, its first
     /// paragraph after that line, and whether `###` entries follow.
     struct Section {
+        heading: String,
         naming: Option<String>,
         prose: Vec<String>,
         prose_done: bool,
@@ -1864,6 +1942,10 @@ fn parse_core_var_kinds(md: &str) -> Vec<Item> {
             name: format!("${var}"),
             detail: detail.trim().to_string(),
             doc: sanitize_doc(&sec.prose.join(" ")),
+            // the site gives these sections `_`-joined ids
+            // (`script_variables`), unlike the statements page
+            link: core_link(CORE_VARS_PAGE, &heading_slug(&sec.heading, '_')),
+            ..Default::default()
         });
     };
     for line in md.lines() {
@@ -1874,9 +1956,10 @@ fn parse_core_var_kinds(md: &str) -> Vec<Item> {
         if in_fence {
             continue;
         }
-        if line.starts_with("## ") {
+        if let Some(heading) = line.strip_prefix("## ") {
             finish(&mut cur, &mut out);
             cur = Some(Section {
+                heading: heading.trim().to_string(),
                 naming: None,
                 prose: Vec::new(),
                 prose_done: false,
@@ -1929,10 +2012,27 @@ pub fn parse_core_vars_md(md: &str) -> Result<Vec<Item>, ParseError> {
             if var.is_empty() {
                 return None;
             }
+            // the heading names the variable and describes it; the
+            // description belongs with the text, not in the detail
+            let desc = desc.trim();
+            let doc = if doc.is_empty() {
+                desc.to_string()
+            } else {
+                format!("{desc}\n\n{doc}")
+            };
+            // `$socket_in / $socket_in(field)` is one section, `socket_in`
+            let anchor = var
+                .split(" / ")
+                .next()
+                .and_then(|v| v.split('(').next())
+                .unwrap_or(var)
+                .trim();
             Some(Item {
                 name: format!("${var}"),
-                detail: desc.trim().to_string(),
+                detail: "pseudo-variable".to_string(),
                 doc,
+                link: core_link(CORE_VARS_PAGE, anchor),
+                ..Default::default()
             })
         })
         .collect();
@@ -2002,6 +2102,15 @@ pub fn builtin_core() -> &'static BuiltinCore {
             .expect("the vendored core catalogue must parse");
         b
     })
+}
+
+/// The built-in core catalogue as an editor shows it: each entry's
+/// `doc` holds its note and the link to its section of the manual.
+pub fn builtin_core_shown() -> CoreDocs {
+    let b = builtin_core();
+    let mut core = b.core.clone();
+    link_core(&mut core, &b.version);
+    core
 }
 
 /// What one release changed from the release before it.
@@ -2305,6 +2414,195 @@ pub fn builtin_modules_at(version: &str) -> Option<BuiltinModules> {
     Some(out)
 }
 
+/// Where docs.opensips.org keeps each release's manual.
+pub const MANUAL_ROOT: &str = "https://docs.opensips.org/manual/";
+
+/// A docs.opensips.org anchor from the names a module heading
+/// documents: every run of characters outside `[A-Za-z0-9_]` becomes
+/// one `_`. The site names `private_key, local_certificate,
+/// ca_certificates` `param_private_key_local_certificate_ca_certificates`,
+/// `sp1_uri, sp2_uri, ..., sp16_uri` `param_sp1_uri_sp2_uri_sp16_uri`
+/// and `compat_mode_2.4` `param_compat_mode_2_4`, on the 3.5, 3.6 and
+/// 4.0 pages alike.
+fn site_anchor(names: &str) -> String {
+    names
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// A core manual heading as an anchor: lower case, every run of other
+/// characters one `sep`. The site writes `## for each` as `for-each`
+/// and `## async() statement` as `async-statement`, but the variable
+/// kinds of the variables page as `script_variables`, so the caller
+/// says which.
+fn heading_slug(heading: &str, sep: char) -> String {
+    heading
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(&sep.to_string())
+}
+
+/// A module's page under a release, with `anchor` when there is one.
+/// The page drops what a path segment does not hold: the site serves
+/// `rtp.io` at `modules/rtpio/`.
+fn module_link(module: &str, anchor: &str) -> String {
+    let page: String = module
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if anchor.is_empty() {
+        format!("modules/{page}/")
+    } else {
+        format!("modules/{page}/#{anchor}")
+    }
+}
+
+/// A section of a core manual page: the site names the page after
+/// the file, in lower case (`Script-CoreVar.md` is `script-corevar/`).
+fn core_link(manual_page: &str, anchor: &str) -> String {
+    let stem = Path::new(manual_page)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    format!("{stem}/#{anchor}")
+}
+
+/// The release line of a version, `4.0.2` -> `(4, 0)`; `None` for
+/// anything that is not one.
+fn release_line(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// The address of `link` in the manual of the release `version`
+/// belongs to: `4.0.2` and `modules/tm/#func_t_relay` give
+/// `https://docs.opensips.org/manual/4-0/modules/tm/#func_t_relay`.
+/// `None` when `link` is empty or `version` names no release.
+pub fn manual_url(version: &str, link: &str) -> Option<String> {
+    if link.is_empty() {
+        return None;
+    }
+    let (major, minor) = release_line(version)?;
+    Some(format!("{MANUAL_ROOT}{major}-{minor}/{link}"))
+}
+
+/// What a built-in entry shows: its note, and a link to its
+/// documentation in the release the catalogue covers.
+fn link_item(item: &mut Item, version: &str) {
+    let line = manual_url(version, &item.link).and_then(|url| {
+        let (major, minor) = release_line(version)?;
+        Some(format!("[OpenSIPS {major}.{minor} documentation]({url})"))
+    });
+    item.doc = match line {
+        Some(line) if item.note.is_empty() => line,
+        Some(line) => format!("{}\n\n{line}", item.note),
+        None => item.note.clone(),
+    };
+}
+
+/// Give every entry of a built-in module catalogue at `version` what
+/// it shows: [`Item::note`] and a link to its documentation.
+pub fn link_modules(modules: &mut [ModuleDoc], version: &str) {
+    for m in modules {
+        for it in m.params.iter_mut().chain(m.functions.iter_mut()) {
+            link_item(it, version);
+        }
+    }
+}
+
+/// [`link_modules`] for the built-in core catalogue.
+pub fn link_core(core: &mut CoreDocs, version: &str) {
+    for it in core
+        .functions
+        .iter_mut()
+        .chain(core.params.iter_mut())
+        .chain(core.pvars.iter_mut())
+        .chain(core.statements.iter_mut())
+        .chain(core.routes.iter_mut())
+        .chain(core.socket_modifiers.iter_mut())
+    {
+        link_item(it, version);
+    }
+}
+
+/// Drop the harvested description from each entry: the vendored
+/// catalogues keep the name, the detail, the note and the link.
+fn without_descriptions<'a>(items: impl Iterator<Item = &'a mut Item>) {
+    for it in items {
+        it.doc = String::new();
+    }
+}
+
+/// The core catalogue as it is vendored: the harvest of `tree_root`
+/// without its descriptions. `examples/gen_core_catalog.rs` writes
+/// this, and the vendored file is held against it.
+pub fn vendor_core(tree_root: &Path, version: &str) -> BuiltinCore {
+    let mut core = harvest_core(tree_root);
+    without_descriptions(
+        core.functions
+            .iter_mut()
+            .chain(core.params.iter_mut())
+            .chain(core.pvars.iter_mut())
+            .chain(core.statements.iter_mut())
+            .chain(core.routes.iter_mut())
+            .chain(core.socket_modifiers.iter_mut()),
+    );
+    BuiltinCore {
+        version: version.to_string(),
+        core,
+    }
+}
+
+/// The module catalogue as it is vendored, from `(version, tree)`
+/// pairs given oldest first: the first release whole, each later one
+/// as a delta, all without descriptions. Stripped before the deltas
+/// are taken, so a release that only reworded its text adds nothing.
+/// `examples/gen_versioned_catalog.rs` writes this, and the vendored
+/// file is held against it.
+///
+/// # Errors
+///
+/// Refuses an empty list, and a tree that yields no module
+/// documentation, naming it.
+pub fn vendor_versioned(trees: &[(String, PathBuf)]) -> Result<VersionedModules, String> {
+    let mut harvests: Vec<(String, Vec<ModuleDoc>)> = Vec::with_capacity(trees.len());
+    for (version, tree) in trees {
+        let mut modules = harvest_tree(tree);
+        if modules.is_empty() {
+            return Err(format!(
+                "'{}' yields no module documentation",
+                tree.display()
+            ));
+        }
+        without_descriptions(
+            modules
+                .iter_mut()
+                .flat_map(|m| m.params.iter_mut().chain(m.functions.iter_mut())),
+        );
+        // the delta is only meaningful over a canonical order
+        canonicalize(&mut modules);
+        harvests.push((version.clone(), modules));
+    }
+    let deltas = harvests
+        .windows(2)
+        .map(|pair| diff_catalogues(&pair[0].1, &pair[1].1, &pair[1].0))
+        .collect();
+    let (version, modules) = harvests
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no source trees given".to_string())?;
+    Ok(VersionedModules {
+        base: BuiltinModules { version, modules },
+        deltas,
+    })
+}
+
 /// The provenance note for built-in documentation, when the user asks
 /// to see it.
 ///
@@ -2424,7 +2722,7 @@ const LEVEL_SOURCES: &[&str] = &["route.c"];
 
 /// Cache format version: bump when `CacheFile` or the harvest
 /// semantics change, so caches written by older builds self-miss.
-pub const CACHE_SCHEMA_VERSION: u32 = 5;
+pub const CACHE_SCHEMA_VERSION: u32 = 6;
 
 /// A content-aware change-detector for a source tree: canonical path,
 /// schema version, and a manifest of every file the harvest reads —

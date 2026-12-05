@@ -140,7 +140,7 @@ documentation is built into the server, so it appears without any
 further configuration.
 
 Hover `log_level` and the popup should say it is a core parameter, and
-name the OpenSIPS version the documentation came from.
+link to its section of the OpenSIPS 4.0 documentation.
 
 ## 4. Optional settings
 

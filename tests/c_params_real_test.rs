@@ -179,9 +179,9 @@ fn undocumented_parameters_are_harvested_from_c() {
             .find(|p| p.name == param)
             .unwrap_or_else(|| panic!("{module}::{param} must be harvested from the C table"));
         assert!(
-            item.doc.contains("not documented in the module README"),
+            item.note.contains("not documented in the module README"),
             "{module}::{param} should say it is undocumented, got {:?}",
-            item.doc
+            item.note
         );
     }
 }

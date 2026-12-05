@@ -52,7 +52,7 @@ const PAGE: &str = r#"### socket
 Sets the sockets to listen on.
 
 The `socket` definition may accept several optional parameters:
-* `use_workers n`: set a different number of workers for this socket only.
+* `use_workers n`: the worker count of this one socket.
 * `reuse_port`: allow outgoing connections to reuse the listening port.
 
 Example of usage:
@@ -90,7 +90,7 @@ fn the_manual_supplies_the_text() {
         .find(|i| i.name == "use_workers")
         .expect("use_workers");
     assert!(
-        uw.doc.contains("different number of workers"),
+        uw.doc.contains("worker count of this one socket"),
         "{:?}",
         uw.doc
     );
@@ -140,7 +140,7 @@ fn the_real_grammar_and_manual_describe_the_same_modifiers() {
 
 #[test]
 fn the_built_in_catalogue_carries_them() {
-    let core = &opensips_lsp::catalog::builtin_core().core;
+    let core = &opensips_lsp::catalog::builtin_core_shown();
     let names: Vec<&str> = core
         .socket_modifiers
         .iter()

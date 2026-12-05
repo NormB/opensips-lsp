@@ -105,9 +105,11 @@ fn parses_core_vars() {
     let items = catalog::parse_core_vars_md(VARS).expect("parses");
     let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, vec!["$ai", "$ru", "$auth.resp"]);
-    // description half of the heading becomes the detail
-    assert_eq!(items[1].detail, "Request URI");
-    assert_eq!(items[1].doc, "The full request URI.");
+    // the heading's description goes with the text; the detail says
+    // what kind of name it is
+    assert_eq!(items[1].detail, "pseudo-variable");
+    assert_eq!(items[1].doc, "Request URI\n\nThe full request URI.");
+    assert_eq!(items[1].link, "script-corevar/#ru");
 }
 
 #[test]

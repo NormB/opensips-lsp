@@ -7,7 +7,9 @@
 //! Releases must be given oldest first: the first becomes the base and
 //! each later one becomes a delta against the release before it. The
 //! trees need only to be checked out — nothing is built, because the
-//! catalogue is harvested from source files alone.
+//! catalogue is harvested from source files alone. It holds names,
+//! details, notes and a link to docs.opensips.org per entry, never the
+//! documentation's text: see `catalog::vendor_versioned`.
 //!
 //! `scripts/proof-env.sh` provisions exactly these trees and exports
 //! them as `OPENSIPS_LSP_TEST_TREES` in this same `<version>=<path>`
@@ -15,8 +17,7 @@
 //! one list.
 #![deny(clippy::unwrap_used)]
 
-use opensips_lsp::catalog::{BuiltinModules, ModuleDoc, VersionedModules};
-use std::path::Path;
+use std::path::PathBuf;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,38 +28,29 @@ fn main() {
         std::process::exit(2);
     }
 
-    let mut harvests: Vec<(String, Vec<ModuleDoc>)> = Vec::new();
+    let mut trees: Vec<(String, PathBuf)> = Vec::with_capacity(args.len());
     for arg in &args {
         let Some((version, tree)) = arg.split_once('=') else {
             eprintln!("expected <version>=<tree>, got '{arg}'");
             std::process::exit(2);
         };
-        let mut modules = opensips_lsp::catalog::harvest_tree(Path::new(tree));
-        if modules.is_empty() {
-            eprintln!("'{tree}' yields no module documentation");
+        trees.push((version.to_string(), PathBuf::from(tree)));
+    }
+    let out = match opensips_lsp::catalog::vendor_versioned(&trees) {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("{e}");
             std::process::exit(2);
         }
-        // the delta is only meaningful over a canonical order
-        opensips_lsp::catalog::canonicalize(&mut modules);
+    };
+    for version in out.versions() {
+        let modules = out.at(version).unwrap_or_default();
         eprintln!(
             "{version}: {} modules, {} parameters",
             modules.len(),
             modules.iter().map(|m| m.params.len()).sum::<usize>()
         );
-        harvests.push((version.to_string(), modules));
     }
-
-    let deltas = harvests
-        .windows(2)
-        .map(|pair| opensips_lsp::catalog::diff_catalogues(&pair[0].1, &pair[1].1, &pair[1].0))
-        .collect();
-    let out = VersionedModules {
-        base: BuiltinModules {
-            version: harvests[0].0.clone(),
-            modules: harvests[0].1.clone(),
-        },
-        deltas,
-    };
     println!(
         "{}",
         serde_json::to_string(&out).expect("a catalog of strings serializes to JSON")

@@ -213,6 +213,28 @@ fn hover_documents_the_entry_without_repeating_the_release() {
     let _ = child.kill();
 }
 
+/// A built-in entry carries no description of its own: its hover
+/// names it and links to its section of the documentation, for the
+/// release the catalogue covers.
+#[test]
+fn a_built_in_hover_links_to_the_entry_on_docs_opensips_org() {
+    let cfg = "loadmodule \"sipmsgops.so\"\nlog_level=2\nroute {\n    is_method(\"INVITE\");\n}\n";
+    let (_scratch, mut child, rx, mut stdin, uri, _) = boot("hoverlink", cfg);
+    let text = hover(&mut stdin, &rx, &uri, 40, 1, 3);
+    assert!(
+        text.contains(
+            "[OpenSIPS 4.0 documentation](https://docs.opensips.org/manual/4-0/script-coreparameters/#log_level)"
+        ),
+        "a core parameter links to its section of the manual: {text:?}"
+    );
+    let text = hover(&mut stdin, &rx, &uri, 41, 3, 6);
+    assert!(
+        text.contains("https://docs.opensips.org/manual/4-0/modules/sipmsgops/#func_is_method"),
+        "a module function links to its section of the module's page: {text:?}"
+    );
+    let _ = child.kill();
+}
+
 /// `is_method` is a `sipmsgops` function, and it was the case that
 /// made the core-only fallback look incomplete: the language
 /// completed, but nothing a real config actually calls did.

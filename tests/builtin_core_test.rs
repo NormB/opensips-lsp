@@ -76,14 +76,14 @@ fn the_provenance_note_names_its_catalogue_and_release() {
     assert!(note.contains("opensipsSrc"), "{note:?}");
 }
 
-/// The freshness gate: the vendored file must still equal a harvest of
-/// the pinned tree.  Regenerate with
+/// The freshness gate: the vendored file must still equal what the
+/// generator writes for the pinned tree.  Regenerate with
 /// `cargo run --example gen_core_catalog -- <tree> <version>`.
 #[test]
 fn the_vendored_catalogue_matches_a_fresh_harvest_of_the_pinned_tree() {
     let tree = common::required_env("OPENSIPS_LSP_TEST_TREE");
-    let fresh = catalog::harvest_core(Path::new(&tree));
     let b = catalog::builtin_core();
+    let fresh = catalog::vendor_core(Path::new(&tree), &b.version).core;
     let names = |v: &[Item]| -> Vec<String> { v.iter().map(|i| i.name.clone()).collect() };
     assert_eq!(
         names(&b.core.params),
@@ -102,18 +102,17 @@ fn the_vendored_catalogue_matches_a_fresh_harvest_of_the_pinned_tree() {
     );
 }
 
-/// The vendored catalogue must match in its TEXT, not just its names.
+/// The vendored catalogue must match in every field, not just its names.
 ///
 /// The drift gate above compares names. The regression that dropped
 /// every default and every worked example from every hover changed no
 /// name at all, so that gate would have passed it without a murmur.
-/// Names are the cheap half of a catalogue; the text is what a reader
-/// is actually shown.
+/// The detail, the note and the link are what a reader is shown.
 #[test]
 fn the_vendored_catalogue_matches_a_fresh_harvest_in_its_text_too() {
     let tree = common::required_env("OPENSIPS_LSP_TEST_TREE");
-    let fresh = catalog::harvest_core(Path::new(&tree));
     let b = catalog::builtin_core();
+    let fresh = catalog::vendor_core(Path::new(&tree), &b.version).core;
 
     let mut differ: Vec<String> = Vec::new();
     let mut compared = 0usize;
@@ -121,6 +120,13 @@ fn the_vendored_catalogue_matches_a_fresh_harvest_in_its_text_too() {
         ("params", &b.core.params, &fresh.params),
         ("functions", &b.core.functions, &fresh.functions),
         ("pvars", &b.core.pvars, &fresh.pvars),
+        ("routes", &b.core.routes, &fresh.routes),
+        ("statements", &b.core.statements, &fresh.statements),
+        (
+            "socket_modifiers",
+            &b.core.socket_modifiers,
+            &fresh.socket_modifiers,
+        ),
     ] {
         compared += shipped
             .iter()
@@ -141,11 +147,8 @@ fn the_vendored_catalogue_matches_a_fresh_harvest_in_its_text_too() {
 /// harvested list, as `what/name`, paired by name: an entry on one
 /// side only is reported once, and does not shift the others.
 fn text_differences(what: &str, shipped: &[Item], harvested: &[Item]) -> Vec<String> {
-    let by_name = |items: &[Item]| -> BTreeMap<String, (String, String)> {
-        items
-            .iter()
-            .map(|i| (i.name.clone(), (i.detail.clone(), i.doc.clone())))
-            .collect()
+    let by_name = |items: &[Item]| -> BTreeMap<String, Item> {
+        items.iter().map(|i| (i.name.clone(), i.clone())).collect()
     };
     let (s, h) = (by_name(shipped), by_name(harvested));
     let names: BTreeSet<&String> = s.keys().chain(h.keys()).collect();
@@ -167,6 +170,7 @@ fn an_inserted_entry_is_the_only_difference_reported() {
         name: name.to_string(),
         detail: "core parameter".to_string(),
         doc: doc.to_string(),
+        ..Default::default()
     };
     let shipped = vec![item("a", "A"), item("c", "C"), item("d", "D")];
     let harvested = vec![
@@ -196,8 +200,8 @@ fn an_inserted_entry_is_the_only_difference_reported() {
 #[test]
 fn the_drift_gate_covers_every_field_of_the_catalogue() {
     let tree = common::required_env("OPENSIPS_LSP_TEST_TREE");
-    let fresh = catalog::harvest_core(Path::new(&tree));
     let b = catalog::builtin_core();
+    let fresh = catalog::vendor_core(Path::new(&tree), &b.version).core;
     let names = |v: &[Item]| -> Vec<String> { v.iter().map(|i| i.name.clone()).collect() };
 
     for (what, shipped, harvested) in [

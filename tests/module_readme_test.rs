@@ -127,7 +127,7 @@ const REAL_SHAPE: &str = r#"# rtpengine Module
 
 #### rtpengine_sock (string)
 
-Definition of socket(s) used to connect to a proxy.
+Where the media proxy listens.
 
 ```opensips title="Set rtpengine_sock parameter"
 ...

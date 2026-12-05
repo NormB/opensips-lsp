@@ -31,12 +31,12 @@ source tree (result cached per tree):
 |---|---|
 | `loadmodule "` | every module in the tree |
 | `modparam("` | module names |
-| `modparam("tm", "` | tm's parameters, each with docs |
+| `modparam("tm", "` | tm's parameters, each with its type |
 | letters in a route | exported functions of **loaded** modules, core functions, core parameters, route names, keywords |
 | `route(` | route names (this file and its includes) |
 | `include_file "` or `import_file "` | the directories and the `.cfg`, `.inc` and `.m4` files in the directory the path names so far, relative to the including file; typing `/` opens the next directory. Hidden names are left out |
-| `$` | pseudo-variables with descriptions (the typed `$word` is replaced, never doubled) |
-| `socket=udp:1.2.3.4:5060 ` | the twelve modifiers a socket line takes — `use_workers n`, `reuse_port`, `anycast`, `as ip[:port]`, `tag ID` and the rest. Membership comes from the grammar's own `socket_def_param` production, so it is what your release accepts; the manual supplies the descriptions |
+| `$` | pseudo-variables, each linked to its documentation (the typed `$word` is replaced, never doubled) |
+| `socket=udp:1.2.3.4:5060 ` | the twelve modifiers a socket line takes — `use_workers n`, `reuse_port`, `anycast`, `as ip[:port]`, `tag ID` and the rest. Membership comes from the grammar's own `socket_def_param` production, so it is what your release accepts; each links to the manual's `socket` section |
 | `xlog(` | the log levels, quoted — `"L_INFO"`, because the grammar wants a string there. Type `xlog("` and they come unquoted instead. The set is read from the `switch` in the tree's `route.c`, so it is the set *your* release accepts |
 
 Single quotes work wherever double quotes do (`loadmodule 'tm`,
@@ -77,11 +77,14 @@ describes a name at all — `memdump`, `memlog`, and the calls `xdbg()`
 and `error()` — it is still offered, with a note saying the manual is
 silent, because offering nothing claims it does not exist.
 
-Hovering a core parameter shows what it is, what it defaults to, and
-a worked example — the example is where the format lives, which is
-what `db_default_url` is hovered for. On a `socket =` line the
-modifiers after the address hover too; those words are ordinary
-elsewhere, so they answer only there.
+A built-in entry shows its name, its type or signature, and a link
+to its section on docs.opensips.org for the release the catalogue
+covers: `log_level` links to
+`https://docs.opensips.org/manual/4-0/script-coreparameters/#log_level`.
+With `opensipsSrc` set, hovering a core parameter shows the manual's
+text from that tree: what it is, what it defaults to, and a worked
+example. On a `socket =` line the modifiers after the address hover
+too; those words are ordinary elsewhere, so they answer only there.
 
 Hover any function/parameter/module/`$variable` for its
 documentation; **Ctrl+Click** a `route(name)` reference to jump to
@@ -524,12 +527,13 @@ is configured:
   functions and parameters, so `loadmodule "` offers real names and a
   call like `is_method` completes and hovers.
 
-Both are clearly labelled: hover any built-in entry and it says which
-version the documentation came from and that setting `opensipsSrc`
-gives you docs exact for your own build. A configured source tree
-always wins, and **replaces** a built-in catalogue rather than merging
-with it — blending two versions would be wrong in a way neither is on
-its own.
+They hold each entry's name, its type or signature, and a link to the
+section of docs.opensips.org that documents it; the documentation's
+text is not built in. The link names the release it belongs to, and
+setting `opensipsSrc` gives you the text of your own build's docs. A
+configured source tree always wins, and **replaces** a built-in
+catalogue rather than merging with it — blending two versions would be
+wrong in a way neither is on its own.
 
 The built-in catalogue covers several releases — one in full plus what
 each later release changed — so `opensipsVersion` picks which one to
