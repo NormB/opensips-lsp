@@ -839,10 +839,15 @@ fn param_names(heading: &str) -> Vec<String> {
 /// parentheses, so `json_link($json(dest_id), $json(source_id))` is
 /// one function, and a name written twice — `record_route() and
 /// record_route(string)` — is one entry. A heading naming one function
-/// keeps the whole heading as its signature, as it always has.
+/// keeps everything from its first signature to the end of its last,
+/// so both overloads stay; text after that — `call_transfer(leg,
+/// destination) or`, `add_rcv_param([flag]),`, a stray `)` — belongs
+/// to the heading, not the signature.
 fn function_signatures(heading: &str) -> Vec<(String, String)> {
     let b = heading.as_bytes();
     let mut out: Vec<(String, String)> = Vec::new();
+    // from the first signature's name to the last one's closing `)`
+    let mut span: Option<(usize, usize)> = None;
     let mut depth = 0usize;
     let mut i = 0;
     while i < b.len() {
@@ -882,6 +887,7 @@ fn function_signatures(heading: &str) -> Vec<(String, String)> {
                     if !out.iter().any(|(n, _)| *n == name) {
                         out.push((name, heading[s..e].to_string()));
                     }
+                    span = Some((span.map_or(s, |(first, _)| first), e));
                 }
                 continue;
             }
@@ -889,8 +895,8 @@ fn function_signatures(heading: &str) -> Vec<(String, String)> {
         }
         i += 1;
     }
-    if out.len() == 1 {
-        out[0].1 = heading.to_string();
+    if let ([only], Some((first, last))) = (out.as_mut_slice(), span) {
+        only.1 = heading[first..last].to_string();
     }
     out
 }

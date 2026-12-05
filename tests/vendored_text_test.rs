@@ -351,6 +351,36 @@ fn every_vendored_detail_is_a_type_a_signature_or_a_line_this_server_writes() {
     );
 }
 
+/// A signature ends where its argument list does. Text a heading puts
+/// after it — `call_transfer(leg, destination) or`, `add_rcv_param([flag]),`
+/// — is the heading's, and a signature help popup showing it reads as
+/// broken.
+#[test]
+fn no_vendored_function_detail_ends_in_text_after_its_signature() {
+    let modules = parse(MODULES, "src/modules_builtin.json");
+    let core = parse(CORE, "src/core_builtin.json");
+    let mut entries = vendored_module_entries(&modules);
+    entries.extend(vendored_core_entries(&core));
+    let dangling = Regex::new(r"(?:\s(?:or|and)|[,;])\s*$").expect("a literal pattern compiles");
+    // a stray `)` past the argument list leaves the parentheses unbalanced
+    let unbalanced = |d: &str| d.matches('(').count() != d.matches(')').count();
+    let mut checked = 0usize;
+    let bad: Vec<String> = entries
+        .iter()
+        .filter(|e| matches!(e.list, List::ModuleFunctions | List::CoreFunctions))
+        .inspect(|_| checked += 1)
+        .filter(|e| dangling.is_match(e.text("detail")) || unbalanced(e.text("detail")))
+        .map(|e| format!("{}: {:?}", e.label(), e.text("detail")))
+        .collect();
+    // POSITIVE CONTROL: the functions were reached.
+    assert!(checked > 500, "only {checked} function details checked");
+    assert!(
+        bad.is_empty(),
+        "{} function details carry text after their signature: {bad:?}",
+        bad.len()
+    );
+}
+
 #[test]
 fn every_vendored_note_is_one_this_server_writes() {
     let modules = parse(MODULES, "src/modules_builtin.json");
