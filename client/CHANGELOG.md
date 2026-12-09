@@ -2,6 +2,16 @@
 
 All notable changes to the OpenSIPS Routing Script extension.
 
+## [0.28.10] — 2026-12-09
+
+### Security
+
+- **The server is built with serde_json 1.0.157 and serde 1.0.230.**
+  - Was: serde_json 1.0.154, which RUSTSEC-2026-0649, RUSTSEC-2026-0650
+    and RUSTSEC-2026-0659 cover, and serde 1.0.229, which crates.io yanked.
+  - Effect: the server parses LSP messages and its harvest cache with the
+    patched serde_json.
+
 ## [0.28.9] — 2026-12-05
 
 ### Changed
