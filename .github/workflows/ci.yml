@@ -374,9 +374,24 @@ jobs:
           }
 
   # Aggregate gate for branch protection: one required context.
+  # Without `if: always()` a failed need skips this job, and branch
+  # protection counts a skipped required check as passed, so it runs every
+  # time and passes only when every need succeeded.
   ci-success:
     name: CI success
+    if: always()
     needs: [rust, client, grammar, grammar-sanitizers, audit, npm-audit, msrv, actionlint, fuzz, hooks, macos-servers]
     runs-on: ubuntu-24.04
     steps:
-      - run: echo "all CI jobs green"
+      - name: every CI job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")"
+          if [ -n "$failed" ]; then
+            echo "::error::CI jobs did not succeed:"
+            echo "$failed"
+            exit 1
+          fi
+          echo "all CI jobs green"
