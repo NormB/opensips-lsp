@@ -2,6 +2,27 @@
 
 All notable changes to the OpenSIPS Routing Script extension.
 
+## [0.28.11] — 2026-12-16
+
+### Changed
+
+- **The server rejects some malformed module documentation XML it used
+  to accept.**
+  - Was: roxmltree 0.21.2 took a repeated `xmlns` on one element, an
+    `<?XML?>` processing instruction and a surrogate character reference.
+  - Effect: with roxmltree 0.21.3, a `<module>_admin.xml` holding one
+    of those is not well-formed XML and gives no module documentation.
+  - Do: correct the XML file when a module's documentation is missing.
+
+### Security
+
+- **The extension ships semver 7.8.6, which GHSA-rfgr-cjwv-66j6 does not
+  cover.**
+  - Was: semver 7.8.5, which takes quadratic time to parse a crafted
+    version range.
+  - Effect: the extension's language client compares versions with the
+    patched semver.
+
 ## [0.28.10] — 2026-12-09
 
 ### Security
