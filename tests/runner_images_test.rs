@@ -255,12 +255,13 @@ fn macos_rows(workflow: &str) -> Vec<String> {
         .collect()
 }
 
-/// CI builds the release's macOS rows on every pull request, so a
-/// retired image or a raised minimum macOS version is found there and
-/// not on a pushed tag. The rows are written twice; this holds them
-/// together, and to the minimums v0.28.1's assets report.
+/// CI full builds the release's macOS rows on every push to `main`, and
+/// the release refuses a tag where it did not pass, so a retired image or
+/// a raised minimum macOS version is found there and not by the release's
+/// own build. The rows are written twice; this holds them together, and
+/// to the minimums v0.28.1's assets report.
 #[test]
-fn ci_builds_the_macos_rows_the_release_builds() {
+fn ci_full_builds_the_macos_rows_the_release_builds() {
     let all = workflows();
     let text = |wanted: &str| {
         all.iter()
@@ -280,19 +281,23 @@ fn ci_builds_the_macos_rows_the_release_builds() {
         expected,
         "release.yml's macOS rows"
     );
-    assert_eq!(macos_rows(&text("ci.yml")), expected, "ci.yml's macOS rows");
-    let ci = text("ci.yml");
+    assert_eq!(
+        macos_rows(&text("ci-full.yml")),
+        expected,
+        "ci-full.yml's macOS rows"
+    );
+    let full = text("ci-full.yml");
     assert!(
-        ci.contains("MACOSX_DEPLOYMENT_TARGET: ${{ matrix.minos }}")
+        full.contains("MACOSX_DEPLOYMENT_TARGET: ${{ matrix.minos }}")
             && text("release.yml").contains("MACOSX_DEPLOYMENT_TARGET=\"${{ matrix.minos }}\""),
         "both builds set the deployment target from the row"
     );
-    let needs = ci
+    let needs = full
         .lines()
-        .find(|line| line.trim_start().starts_with("needs: [") && line.contains("hooks"))
+        .find(|line| line.trim_start().starts_with("needs: [") && line.contains("ci,"))
         .expect("the aggregate job's needs line");
     assert!(
         needs.contains("macos-servers"),
-        "CI success must wait for the macOS builds: {needs}"
+        "CI full success must wait for the macOS builds: {needs}"
     );
 }
