@@ -19,6 +19,12 @@ jobs:
     # version behind its own name.
     name: Tag matches the tree
     runs-on: ubuntu-24.04
+    # the CI full gate below waits up to 120 minutes for ci-full.yml
+    timeout-minutes: 130
+    permissions:
+      contents: read
+      # the CI full gate reads the tagged commit's check runs
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +50,14 @@ jobs:
           [ "$tag" = "$fuzz" ]  || { echo "::error::tag $tag != fuzz/Cargo.lock $fuzz"; exit 1; }
           # a section for the tag that describes a change a user gets
           scripts/release-notes.sh "$tag" client/CHANGELOG.md
+      # A pull request does not build the macOS servers; ci-full.yml
+      # does, on every push to `main`. The tag is usually pushed right
+      # after the merge, so this waits for that run, and refuses the tag
+      # unless `CI full success` passed on the tagged commit.
+      - name: CI full success passed on the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-full-gate.sh wait "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
   server:
     name: Server (${{ matrix.arch }})
@@ -57,9 +71,9 @@ jobs:
           - arch: aarch64
             os: linux-gnu
             runner: ubuntu-24.04-arm
-          # The macOS rows are also built by ci.yml's `macos-servers`
-          # job on every pull request, so a retired image is seen
-          # there and not on a pushed tag; tests/runner_images_test.rs
+          # The macOS rows are also built by ci-full.yml's
+          # `macos-servers` job on every push to `main`, and `verify`
+          # refuses a tag where it did not pass; tests/runner_images_test.rs
           # holds the two files to the same rows. `minos` is the
           # oldest macOS the binary runs on: v0.28.1's assets report
           # 11.0 (arm64) and 10.12 (x86_64), and the build sets it

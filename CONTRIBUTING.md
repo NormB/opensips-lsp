@@ -158,9 +158,18 @@ Monday.
 - Workflows name fixed runner images (`ubuntu-24.04`, `macos-26`,
   `windows-2025`), never a `-latest` label: GitHub moves those and
   retires old images on its own dates. `tests/runner_images_test.rs`
-  holds the list, and CI builds the release's macOS servers on every
-  pull request, so a retired image fails a pull request and not a
-  pushed tag.
+  holds the list.
+- A pull request waits for `CI success` (`ci.yml`): the Linux jobs.
+  `ci-full.yml` runs those again with the release's macOS server
+  builds on every push to `main`, every night, on a version pull
+  request (`vX.Y.Z: ...`) and by hand, and reports `CI full success`.
+  The release refuses a tag unless that check passed on the tagged
+  commit (`scripts/ci-full-gate.sh`), so a retired macOS image stops
+  a release before it builds anything.
+- The cargo audit job runs on a pull request only when it changes
+  `Cargo.toml`, a `Cargo.lock`, `scripts/gate.sh` or `ci.yml`. An
+  advisory published upstream fails the nightly run, which opens or
+  updates the issue "Nightly CI full failed".
 
 ## Changelog entries
 

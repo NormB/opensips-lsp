@@ -1,9 +1,11 @@
 name: CI
 
+# The pull-request gate: the jobs every pull request waits for, all on
+# Linux. Pushes to `main`, the nightly run and version pull requests run
+# it again from ci-full.yml, together with the macOS builds.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 # Every job here only reads the repository.
 permissions:
@@ -13,6 +15,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Which jobs a pull request needs. Outside a pull request (ci-full.yml's
+  # push, nightly and manual runs) every job runs.
+  changes:
+    name: what the pull request changes
+    runs-on: ubuntu-24.04
+    outputs:
+      audit: ${{ steps.paths.outputs.audit }}
+    steps:
+      # a pull request checks out its merge commit; its first parent is
+      # the base branch, so the diff between them is what the PR changes
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          audit=true
+          if [ "$EVENT" = pull_request ]; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            echo "$changed"
+            # what cargo audit reads, and what runs it
+            grep -qxE 'Cargo\.(toml|lock)|fuzz/Cargo\.(toml|lock)|scripts/gate\.sh|\.github/workflows/ci\.yml' <<<"$changed" || audit=false
+          fi
+          echo "audit=$audit" >> "$GITHUB_OUTPUT"
+
   rust:
     name: Rust (fmt, clippy, tests)
     runs-on: ubuntu-24.04
@@ -125,8 +156,14 @@ jobs:
           mapfile -t trees < <(echo "$OPENSIPS_LSP_TEST_TREES" | tr ',' '\n' | cut -d= -f2)
           scripts/grammar-sanitize.sh check tree-sitter-opensips tests/grammar tree-sitter-opensips/test "${trees[@]}"
 
+  # An advisory published upstream fails an unchanged tree, so a pull
+  # request runs this only when it changes the lock files or the audit
+  # itself. ci-full.yml runs it on every push to `main` and every night,
+  # and files an issue when the nightly run fails.
   audit:
     name: Advisories (cargo audit)
+    needs: changes
+    if: needs.changes.outputs.audit == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -320,67 +357,15 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: scripts/test-hooks.sh
 
-  # The release builds the macOS servers on a fixed image, and only a
-  # pushed tag used to read that image's label: v0.28.2's tag found
-  # macos-14 retired and could not be released. These are release.yml's
-  # macOS rows, built on every pull request, with the oldest macOS the
-  # binary runs on read back from it.
-  macos-servers:
-    name: macOS server (${{ matrix.arch }})
-    strategy:
-      matrix:
-        include:
-          - arch: aarch64
-            runner: macos-26
-            minos: "11.0"
-          - arch: x86_64
-            runner: macos-26
-            minos: "10.12"
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target || '' }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: build as the release does
-        env:
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.minos }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          if [ -n "$TARGET" ]; then
-            cargo build --release --target "$TARGET"
-            echo "BIN=target/$TARGET/release/opensips-lsp" >> "$GITHUB_ENV"
-          else
-            cargo build --release
-            echo "BIN=target/release/opensips-lsp" >> "$GITHUB_ENV"
-          fi
-      - name: the binary names the oldest macOS it runs on
-        env:
-          MINOS: ${{ matrix.minos }}
-        run: |
-          set -euo pipefail
-          build="$(xcrun vtool -show-build "$BIN")"
-          echo "$build"
-          # arm64 writes `minos`, x86_64 below 10.14 writes `version`
-          found="$(echo "$build" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')"
-          [ "$found" = "$MINOS" ] || {
-            echo "::error::the binary requires macOS $found, expected $MINOS"
-            exit 1
-          }
-
   # Aggregate gate for branch protection: one required context.
   # Without `if: always()` a failed need skips this job, and branch
   # protection counts a skipped required check as passed, so it runs every
-  # time and passes only when every need succeeded.
+  # time and passes only when every need succeeded. `audit` alone may be
+  # skipped: `changes` decided the pull request does not touch what it reads.
   ci-success:
     name: CI success
     if: always()
-    needs: [rust, client, grammar, grammar-sanitizers, audit, npm-audit, msrv, actionlint, fuzz, hooks, macos-servers]
+    needs: [changes, rust, client, grammar, grammar-sanitizers, audit, npm-audit, msrv, actionlint, fuzz, hooks]
     runs-on: ubuntu-24.04
     steps:
       - name: every CI job succeeded
@@ -388,7 +373,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")"
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success" and (.key != "audit" or .value.result != "skipped")) | "\(.key): \(.value.result)"' <<<"$NEEDS")"
           if [ -n "$failed" ]; then
             echo "::error::CI jobs did not succeed:"
             echo "$failed"
