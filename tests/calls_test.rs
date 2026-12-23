@@ -8,11 +8,27 @@
 mod common;
 use opensips_lsp::analyze;
 
+/// Each call with the positions of the arguments it writes out.
 fn shape(text: &str) -> Vec<(String, Vec<(u32, u32)>)> {
     analyze::calls(text)
         .into_iter()
-        .map(|c| (c.name, c.args))
+        .map(|c| (c.name, c.args.into_iter().flatten().collect()))
         .collect()
+}
+
+/// `cfg.y:2268-2291`: a comma with nothing before or after it passes an
+/// empty argument, so the ones after it keep their places.
+#[test]
+fn a_blank_argument_keeps_its_place() {
+    for (call, want) in [
+        ("f(1, , 2)", vec![Some((0, 2)), None, Some((0, 7))]),
+        ("f(,1)", vec![None, Some((0, 3))]),
+        ("f(1,)", vec![Some((0, 2)), None]),
+        ("f(,)", vec![None, None]),
+        ("f( )", vec![]),
+    ] {
+        assert_eq!(analyze::calls(call)[0].args, want, "{call}");
+    }
 }
 
 #[test]

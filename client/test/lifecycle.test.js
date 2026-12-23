@@ -29,6 +29,12 @@ let statusItem = null;
 let activeEditor = null;
 let registeredCommands = {};
 let updates = [];
+/** Servers started and not yet stopped. */
+let running = 0;
+let mostRunning = 0;
+/** How long a start or a stop takes, and whether starting fails. */
+let delay = 0;
+let startFails = false;
 
 const doc = (fileName, languageId) => ({
     fileName,
@@ -116,9 +122,24 @@ class LanguageClient {
     }
     async start() {
         log.push('start');
+        await new Promise((r) => setTimeout(r, delay));
+        if (startFails) {
+            this.failed = true;
+            throw new Error('spawn ENOENT');
+        }
+        running += 1;
+        mostRunning = Math.max(mostRunning, running);
+        this.up = true;
     }
+    // as vscode-languageclient 12 does, only a running client stops
     async stop() {
         log.push('stop');
+        if (!this.up) {
+            throw new Error("Client is not running and can't be stopped.");
+        }
+        this.up = false;
+        await new Promise((r) => setTimeout(r, delay));
+        running -= 1;
     }
     async sendRequest() {
         return null;
@@ -151,7 +172,14 @@ const reset = () => {
     activeEditor = null;
     registeredCommands = {};
     updates = [];
+    mostRunning = running;
+    delay = 0;
+    startFails = false;
 };
+/** A changed setting, as VS Code reports it. */
+const changed = (key) => ({
+    affectsConfiguration: (s) => s === NAMESPACE || s === `${NAMESPACE}.${key}`,
+});
 /** A context whose extensionPath holds no bundled server. */
 const ctx = () => ({ extensionPath: '/nonexistent-extension-dir', subscriptions: [] });
 
@@ -380,7 +408,91 @@ const lastInit = () => clients[clients.length - 1].clientOptions.initializationO
     );
     assert.strictEqual(statusItem.shown, true, 'and it must be visible');
 
-    console.log('lifecycle: 26 assertions passed');
+    // --- `enable` applies while the window is open, both ways
+    await ext.deactivate();
+    reset();
+    settings.enable = false;
+    ext.activate(ctx());
+    await settle();
+    assert.strictEqual(running, 0, 'disabled at activation: no server');
+    assert.ok(
+        registeredCommands[`${NAMESPACE}.toggleAssistance`],
+        'a contributed command must exist while the server is off',
+    );
+    settings.enable = true;
+    handlers.config(changed('enable'));
+    await settle();
+    assert.strictEqual(running, 1, 'turning it on starts the server');
+    activeEditor = { document: { languageId: 'opensips-cfg' } };
+    clients.at(-1).handlers['opensipsLsp/catalogue']({ describe: 'OpenSIPS 4.0.2' });
+    assert.strictEqual(statusItem.shown, true, 'its catalogue is on the status bar');
+    settings.enable = false;
+    handlers.config(changed('enable'));
+    await settle();
+    assert.strictEqual(running, 0, 'turning it off stops the server');
+    assert.strictEqual(clients.length, 1, 'and starts no other');
+    assert.strictEqual(statusItem.shown, false, 'nothing is judged any more');
+    trusted = true;
+    handlers.trust();
+    await settle();
+    assert.strictEqual(running, 0, 'trust does not turn a disabled server on');
+
+    // --- the status bar follows the server that runs now
+    reset();
+    ext.activate(ctx());
+    await settle();
+    activeEditor = { document: { languageId: 'opensips-cfg' } };
+    clients.at(-1).handlers['opensipsLsp/catalogue']({ describe: 'OpenSIPS 4.0.2' });
+    handlers.config(changed('opensipsVersion'));
+    await settle();
+    handlers.activeEditor();
+    assert.strictEqual(
+        statusItem.shown,
+        false,
+        'the release of the server that is gone is not shown',
+    );
+    const named = clients.at(-1).handlers?.['opensipsLsp/catalogue'];
+    assert.ok(named, 'a restarted client must hear the announcement too');
+    named({ describe: 'OpenSIPS 3.6.9' });
+    assert.ok(
+        statusItem.text.includes('3.6.9'),
+        `the new release must be shown: ${statusItem.text}`,
+    );
+
+    // --- restarts that overlap leave one server, with the last settings
+    await ext.deactivate();
+    reset();
+    delay = 10;
+    ext.activate(ctx());
+    for (const version of ['3.5.9', '3.6.9', '4.0.2']) {
+        await new Promise((r) => setTimeout(r, 4));
+        settings.opensipsVersion = version;
+        handlers.config(changed('opensipsVersion'));
+    }
+    await new Promise((r) => setTimeout(r, 150));
+    assert.strictEqual(running, 1, 'one server is left running');
+    assert.strictEqual(mostRunning, 1, 'and there were never two');
+    assert.strictEqual(lastInit().opensipsVersion, '4.0.2');
+
+    // --- a server that did not start does not block the next one
+    await ext.deactivate();
+    reset();
+    startFails = true;
+    ext.activate(ctx());
+    await settle();
+    startFails = false;
+    handlers.config(changed('serverPath'));
+    await settle();
+    assert.strictEqual(running, 1, 'a corrected serverPath starts the server');
+
+    // --- closing the window during a start stops that server too
+    delay = 10;
+    handlers.config(changed('serverPath'));
+    await ext.deactivate();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(running, 0, 'no server outlives the extension');
+
+    console.log('lifecycle: 42 assertions passed');
 })().catch((e) => {
     console.error(e);
     process.exit(1);

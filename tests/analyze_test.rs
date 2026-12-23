@@ -3,6 +3,11 @@
 
 use opensips_lsp::analyze;
 
+/// Whether a cursor before byte `at` is inside a comment.
+fn in_comment(text: &str, at: usize) -> bool {
+    analyze::open_at(text, at) == analyze::Class::Comment
+}
+
 const CFG: &str = r#"# reachability-only config
 loadmodule "proto_udp.so"
 loadmodule "tm.so"
@@ -348,44 +353,31 @@ fn block_comments_nest() {
 
 #[test]
 fn the_cursor_is_in_a_comment_only_before_the_comment_ends() {
-    use opensips_lsp::analyze;
     let at = |t: &str, needle: &str| t.find(needle).unwrap() + needle.len();
     let t = "route {\n    # xlo\n    xlo\n    /* a /* b */ xl */ xlo\n}\n";
-    assert!(analyze::in_comment(t, at(t, "# xlo")), "inside a # comment");
-    assert!(
-        !analyze::in_comment(t, at(t, "    xlo\n") - 1),
-        "plain code"
-    );
-    assert!(
-        analyze::in_comment(t, at(t, "b */ xl")),
-        "still inside the outer /*"
-    );
-    assert!(
-        !analyze::in_comment(t, at(t, "xl */")),
-        "after the outer */ closes"
-    );
-    assert!(
-        !analyze::in_comment(t, at(t, "*/ xlo")),
-        "code after the comment"
-    );
+    assert!(in_comment(t, at(t, "# xlo")), "inside a # comment");
+    assert!(!in_comment(t, at(t, "    xlo\n") - 1), "plain code");
+    assert!(in_comment(t, at(t, "b */ xl")), "still inside the outer /*");
+    assert!(!in_comment(t, at(t, "xl */")), "after the outer */ closes");
+    assert!(!in_comment(t, at(t, "*/ xlo")), "code after the comment");
     // a `#` or `/*` inside a string opens no comment
     let s = "route {\n    xlog(\"# /* x\"); xl\n}\n";
     assert!(
-        !analyze::in_comment(s, at(s, "# /* x")),
+        !in_comment(s, at(s, "# /* x")),
         "a # inside a double-quoted string opens no comment: {s:?}"
     );
     assert!(
-        !analyze::in_comment(s, at(s, "; xl")),
+        !in_comment(s, at(s, "; xl")),
         "the /* inside the string opened no comment, so code after the string is not in one: {s:?}"
     );
     // the end of a `#` line is still in it; the next line is not
     let e = "# c\nxl";
     assert!(
-        analyze::in_comment(e, 3),
+        in_comment(e, 3),
         "offset 3 is the end of the # line, which is still inside that comment: {e:?}"
     );
     assert!(
-        !analyze::in_comment(e, e.len()),
+        !in_comment(e, e.len()),
         "a # comment ends at the newline, so the next line is not in it: {e:?}"
     );
 }
@@ -436,12 +428,9 @@ fn a_script_variable_body_opens_no_comment_or_string() {
     let refs: Vec<String> = analyze::route_refs(t).into_iter().map(|r| r.name).collect();
     assert_eq!(refs, vec!["after"]);
     let at = |needle: &str| t.find(needle).unwrap() + needle.len();
-    assert!(!analyze::in_comment(t, at("]*#")), "`#` inside $(...)");
-    assert!(!analyze::in_comment(t, at("X#")), "`#` inside $hdr(...)");
-    assert!(
-        analyze::in_comment(t, at("# re")),
-        "a `#` after the variable closes"
-    );
+    assert!(!in_comment(t, at("]*#")), "`#` inside $(...)");
+    assert!(!in_comment(t, at("X#")), "`#` inside $hdr(...)");
+    assert!(in_comment(t, at("# re")), "a `#` after the variable closes");
 }
 
 /// A `$(` with no `)` on its line ends there: one being typed must not
@@ -466,4 +455,28 @@ fn a_script_variable_nested_in_another_is_still_reported() {
         .map(|(_, c, n)| &t[c as usize..(c + n) as usize])
         .collect();
     assert_eq!(got, vec!["$var(x)", "$hdr", "$var(n)"]);
+}
+
+/// `cfg.lex:738-748` drops a comment wherever a token may stand, so one
+/// between the tokens of a route header changes nothing.
+/// `opensips -C` 4.0.2 reads each of these as the definition it spells:
+/// a second `route[a]` is then `Script route <a> is redefined`.
+#[test]
+fn a_comment_in_a_route_header_does_not_hide_the_block() {
+    let text = "route[a] # é trailing {\n{\n    exit;\n}\n\
+                route /* x */ [ /* y */ b /* } */ ] /* block { */ { exit; }\n\
+                failure_route[f] /* c\n c */\n{ exit; }\n\
+                # route[off] {\n/* route[gone] { */\nroute { exit; }\n";
+    let got: Vec<(String, String, u32, u32, u32)> = analyze::route_blocks(text)
+        .into_iter()
+        .map(|b| (b.kind, b.name, b.name_line, b.name_col, b.end_line))
+        .collect();
+    let want = [
+        ("route", "a", 0, 6, 3),
+        ("route", "b", 4, 24, 4),
+        ("failure_route", "f", 5, 14, 7),
+        ("route", "", 10, 0, 10),
+    ]
+    .map(|(k, n, l, c, e)| (k.to_string(), n.to_string(), l, c, e));
+    assert_eq!(got, want);
 }

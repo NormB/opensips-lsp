@@ -15,7 +15,9 @@
 //! Three things are deliberately left alone:
 //!
 //! * **Continuation lines of a multi-line string or block comment.**
-//!   Their leading whitespace is content, not layout.
+//!   Their leading whitespace is content, not layout, and so is the
+//!   trailing whitespace of a line whose newline is inside the literal
+//!   (`cfg.lex:735` adds every byte of a string to its value).
 //! * **`#!` preprocessor directives.** OpenSIPS processes them
 //!   line-wise ahead of the parser; their column is not ours to move.
 //! * **Lines that continue the previous statement.**  Brace depth is
@@ -147,6 +149,7 @@ fn level(labelled: &[bool], label: bool) -> usize {
 fn formatted_lines(text: &str, opts: &Options) -> Vec<String> {
     let class = analyze::classify(text);
     let lines = lines_with_offsets(text);
+    let in_literal = |at: usize| matches!(class.get(at), Some(Class::Str | Class::Comment));
     let mut out = Vec::with_capacity(lines.len());
     // one entry per open brace: has a label stood in its body yet
     let mut frames: Vec<bool> = Vec::new();
@@ -159,11 +162,7 @@ fn formatted_lines(text: &str, opts: &Options) -> Vec<String> {
         // the newline that ended the previous line is itself inside
         // one.  A `#` comment never reaches its own newline, so this
         // distinguishes the two cases exactly.
-        let continues_literal = line
-            .start
-            .checked_sub(1)
-            .and_then(|i| class.get(i))
-            .is_some_and(|c| matches!(c, Class::Str | Class::Comment));
+        let continues_literal = line.start.checked_sub(1).is_some_and(in_literal);
 
         // Carriage returns belong to the line ending, not the content.
         let (body, cr) = match line.text.strip_suffix('\r') {
@@ -171,15 +170,8 @@ fn formatted_lines(text: &str, opts: &Options) -> Vec<String> {
             None => (line.text, ""),
         };
 
-        if continues_literal {
-            out.push(line.text.to_string());
-            // depth still has to track code braces, but there are
-            // none inside a literal
-            continue;
-        }
-
         let trimmed = body.trim();
-        if trimmed.is_empty() {
+        if !continues_literal && trimmed.is_empty() {
             out.push(String::new() + cr);
             continue;
         }
@@ -199,7 +191,7 @@ fn formatted_lines(text: &str, opts: &Options) -> Vec<String> {
             }
         }
 
-        let label = code_at(leading_ws) && is_label(trimmed);
+        let label = !continues_literal && code_at(leading_ws) && is_label(trimmed);
         let indent = if trimmed.starts_with("#!") || !prev_ended {
             // not ours to move.  A `#!` line is a COMMENT here —
             // OpenSIPS has no preprocessor, whatever it may look like
@@ -215,7 +207,16 @@ fn formatted_lines(text: &str, opts: &Options) -> Vec<String> {
                 label,
             ))
         };
-        out.push(format!("{indent}{trimmed}{cr}"));
+        let content = if in_literal(line.start + line.text.len()) {
+            &body[leading_ws..]
+        } else {
+            trimmed
+        };
+        out.push(if continues_literal {
+            line.text.to_string()
+        } else {
+            format!("{indent}{content}{cr}")
+        });
         if label {
             // a label ends where its `:` is, and what follows it is
             // the body it guards

@@ -130,6 +130,39 @@ fn an_included_fragment_is_associated_at_runtime() {
     }
 }
 
+/// The workspace sweep reports the files the extension claims by name,
+/// so the server's list is the manifest's.
+#[test]
+fn the_server_and_the_manifest_name_the_same_files() {
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root().join("client/package.json")).unwrap())
+            .unwrap();
+    let lang = &manifest["contributes"]["languages"][0];
+    let claimed: Vec<&str> = ["filenames", "filenamePatterns"]
+        .iter()
+        .flat_map(|key| lang[key].as_array().expect("a list of names"))
+        .map(|n| n.as_str().expect("a name"))
+        .collect();
+    assert_eq!(claimed, opensips_lsp::logic::CONFIG_NAMES);
+
+    for (name, named) in [
+        ("opensips.cfg", true),
+        ("opensips-tls.cfg", true),
+        ("edge.opensips.cfg", true),
+        ("OpenSIPS.cfg", true),
+        ("kamailio.cfg", false),
+        ("opensips.cfg.bak", false),
+        ("my-opensips.cfg", false),
+        ("opensips_residential.m4", false),
+    ] {
+        assert_eq!(
+            opensips_lsp::logic::is_named_config(&std::path::Path::new("/ws").join(name)),
+            named,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn file_association_does_not_claim_every_cfg_file() {
     // ".cfg" is a generic extension (wpa_supplicant.cfg, mpv.cfg,

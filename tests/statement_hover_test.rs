@@ -131,7 +131,7 @@ fn hovering_a_control_keyword_answers() {
     let core = &opensips_lsp::catalog::builtin_core().core;
     for kw in ["if", "while", "switch", "for", "else"] {
         let doc = format!("route {{\n    {kw}\n}}\n");
-        let got = opensips_lsp::logic::hover_markdown_at(&[], core, &doc, kw, 1, 4)
+        let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], &doc, kw, 1, 4)
             .unwrap_or_else(|| panic!("{kw} must hover"));
         assert!(got.contains(kw), "the hover must name it: {got:?}");
         assert!(

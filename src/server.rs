@@ -43,7 +43,7 @@ use tower_lsp_server::ls_types::{
 };
 use tower_lsp_server::{Client, LanguageServer};
 
-use crate::analyze::{Block, Located};
+use crate::analyze::{Block, Class, Located};
 use crate::catalog::{CatalogOrigin, CoreDocs, ModuleDoc};
 use crate::diag::Severity;
 use crate::format::{LineEdit, Options};
@@ -83,6 +83,19 @@ fn write_lock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write()
         .expect("poisoned: a handler panicked while holding it")
 }
+
+/// Where a checker result that names no line of the document stands. It
+/// is about the whole file, so no edit moves or removes it.
+const WHOLE_FILE: Range = Range {
+    start: Position {
+        line: 0,
+        character: 0,
+    },
+    end: Position {
+        line: 0,
+        character: 1,
+    },
+};
 
 /// Parameters of the `opensips/analysisRoot` request.
 #[derive(Debug, Clone, Deserialize)]
@@ -193,6 +206,9 @@ pub struct State {
     /// Serializes `opensips -C` runs: one at a time, no process storm.
     check_gate: tokio::sync::Mutex<()>,
     snippet_completions: RwLock<bool>,
+    /// The client can insert snippets; without that, `$1` would land in
+    /// the document as text.
+    snippet_support: RwLock<bool>,
     max_diagnostics: RwLock<usize>,
     cache_dir_opt: RwLock<Option<String>>,
     check_timeout: RwLock<Duration>,
@@ -204,6 +220,12 @@ pub struct State {
     /// didChange generation per document: only the latest debounced
     /// analyzer task publishes.
     change_gen: Arc<DashMap<Uri, u64>>,
+    /// The text of each edited document that the other open documents
+    /// were last checked against.
+    announced: DashMap<Uri, String>,
+    /// The root each open document was last checked under, `None` when
+    /// it was a program of its own.
+    checked_under: DashMap<Uri, Option<PathBuf>>,
     /// Reference-count code lenses on route definitions (init option).
     code_lens_refs: RwLock<bool>,
     /// Per-document check generation: a newer check supersedes (and
@@ -252,6 +274,7 @@ impl State {
             opensips_bin: RwLock::new(None),
             check_gate: tokio::sync::Mutex::new(()),
             snippet_completions: RwLock::new(true),
+            snippet_support: RwLock::new(false),
             inlay_parameter_names: Arc::new(RwLock::new(true)),
             watched_files_dynamic: RwLock::new(false),
             diagnostics_pulled: Arc::new(RwLock::new(false)),
@@ -266,6 +289,8 @@ impl State {
             check_diags: Arc::new(DashMap::new()),
             analyzer_enabled: RwLock::new(true),
             change_gen: Arc::new(DashMap::new()),
+            announced: DashMap::new(),
+            checked_under: DashMap::new(),
             code_lens_refs: RwLock::new(true),
             check_super: Arc::new(DashMap::new()),
             memo: AnalysisCache::default(),
@@ -412,6 +437,8 @@ impl State {
         skip_if_empty: bool,
         root: Option<&Path>,
     ) {
+        self.checked_under
+            .insert(uri.clone(), root.map(Path::to_path_buf));
         // a client that pulls gets everything through
         // `textDocument/diagnostic`; pushing as well shows each
         // problem twice
@@ -425,6 +452,92 @@ impl State {
         self.client
             .publish_diagnostics(uri.clone(), merged, Some(version))
             .await;
+    }
+
+    /// Publish an open document again from what is already known.
+    async fn republish(&self, uri: &Uri) {
+        let Some((version, text)) = self.docs.get(uri).map(|d| d.clone()) else {
+            return;
+        };
+        let root = self.analysis_root_of(uri);
+        self.merge_and_publish(uri, version, &text, false, root.as_deref())
+            .await;
+    }
+
+    /// The open documents whose diagnostics depend on one of the
+    /// `changed` files, those files themselves left out.
+    ///
+    /// A file that is gone is in no closure any more, so a directive that
+    /// names it counts as much as the file itself.
+    fn open_dependents(&self, changed: &[PathBuf]) -> Vec<Uri> {
+        let open: Vec<(Uri, String)> = self
+            .docs
+            .iter()
+            .map(|e| (e.key().clone(), e.value().1.clone()))
+            .collect();
+        open.into_iter()
+            .filter(|(uri, text)| {
+                let own = uri.to_file_path();
+                let hit = |p: &Path| own.as_deref() != Some(p) && changed.iter().any(|c| c == p);
+                self.closure_for(uri, text)
+                    .iter()
+                    .any(|(p, t)| hit(p) || logic::resolved_includes(p, t).iter().any(|i| hit(i)))
+            })
+            .map(|(uri, _)| uri)
+            .collect()
+    }
+
+    /// Bring the other open documents up to date with an edit of `uri`
+    /// that changed what it gives them ([`logic::contributions`]).
+    async fn announce_edit(&self, uri: &Uri, text: &str) {
+        let Some(path) = uri.to_file_path() else {
+            return;
+        };
+        let Some(before) = self
+            .announced
+            .get_mut(uri)
+            .map(|mut t| std::mem::replace(&mut *t, text.to_string()))
+        else {
+            return;
+        };
+        if logic::contributions(&path, &before) == logic::contributions(&path, text) {
+            return;
+        }
+        let dependents = self.open_dependents(&[path.into_owned()]);
+        if dependents.is_empty() {
+            return;
+        }
+        if *read_lock(&self.diagnostics_pulled) {
+            self.refresh_diagnostics().await;
+            return;
+        }
+        for u in dependents {
+            self.republish(&u).await;
+        }
+    }
+
+    /// Move the stored checker results of `uri` along with an edit. The
+    /// checker reads the file, so they stand for the text at the last
+    /// save; one whose own line was edited is dropped.
+    fn move_check_diags(&self, uri: &Uri, old: &str, new: &str) {
+        let Some(mut diags) = self.check_diags.get_mut(uri) else {
+            return;
+        };
+        if diags.is_empty() {
+            return;
+        }
+        let moved = logic::lines_after_edit(old, new);
+        diags.retain_mut(|d| {
+            if d.range == WHOLE_FILE {
+                return true;
+            }
+            let Some(line) = moved(d.range.start.line) else {
+                return false;
+            };
+            d.range.start.line = line;
+            d.range.end.line = line;
+            true
+        });
     }
 
     /// The diagnostics for one document: the last checker result plus
@@ -1316,10 +1429,7 @@ impl State {
         // show a clean buffer, and name where the problem actually is
         if diags.is_empty() && rc != 0 && root.is_some() {
             diags.push(Diagnostic {
-                range: Range {
-                    start: Position::new(0, 0),
-                    end: Position::new(0, 1),
-                },
+                range: WHOLE_FILE,
                 severity: Some(DiagnosticSeverity::ERROR),
                 source: Some("opensips -C".into()),
                 message: logic::check_failure_note(parsed.first(), rc),
@@ -1362,6 +1472,14 @@ impl LanguageServer for Backend {
             .as_ref()
             .and_then(|t| t.diagnostic.as_ref())
             .is_some();
+        *write_lock(&self.snippet_support) = p
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|t| t.completion.as_ref())
+            .and_then(|c| c.completion_item.as_ref())
+            .and_then(|i| i.snippet_support)
+            .unwrap_or(false);
         *write_lock(&self.diagnostics_refresh) = p
             .capabilities
             .workspace
@@ -1639,21 +1757,14 @@ impl LanguageServer for Backend {
         let opts = s.get("opensipsLsp").unwrap_or(s);
         self.apply_runtime_opts(opts);
         // re-publish every open document under the new configuration
-        let open: Vec<(Uri, i32, String)> = self
-            .docs
-            .iter()
-            .map(|e| (e.key().clone(), e.value().0, e.value().1.clone()))
-            .collect();
-        for (uri, version, text) in open {
-            self.merge_and_publish(
-                &uri,
-                version,
-                &text,
-                false,
-                self.analysis_root_of(&uri).as_deref(),
-            )
-            .await;
+        let open: Vec<Uri> = self.docs.iter().map(|e| e.key().clone()).collect();
+        for uri in open {
+            self.republish(&uri).await;
         }
+        // a client that pulls was sent nothing above. On a task of its
+        // own, because it waits for the client's answer.
+        let state = self.0.clone();
+        tokio::spawn(async move { state.refresh_diagnostics().await });
     }
 
     async fn did_open(&self, p: DidOpenTextDocumentParams) {
@@ -1674,6 +1785,9 @@ impl LanguageServer for Backend {
         let previous = self
             .docs
             .insert(uri.clone(), (version, change.text.clone()));
+        if let Some((_, old)) = &previous {
+            self.move_check_diags(&uri, old, &change.text);
+        }
         // An edit that adds or removes an include directive changes
         // which file is a fragment of which; nothing else does, so the
         // graph survives ordinary typing.
@@ -1682,7 +1796,10 @@ impl LanguageServer for Backend {
                 .map(|p| logic::resolved_includes(&p, text).into_iter().collect())
                 .unwrap_or_default()
         };
-        let before = previous.map(|(_, old)| targets(&old)).unwrap_or_default();
+        let before = previous
+            .as_ref()
+            .map(|(_, old)| targets(old))
+            .unwrap_or_default();
         let after = targets(&change.text);
         if before != after {
             self.invalidate_include_graph();
@@ -1711,6 +1828,9 @@ impl LanguageServer for Backend {
         if !*read_lock(&self.analyzer_enabled) || uri.scheme().as_str() != "file" {
             return;
         }
+        if let Some((_, old)) = previous {
+            self.announced.entry(uri.clone()).or_insert(old);
+        }
         let generation = {
             let mut e = self.change_gen.entry(uri.clone()).or_insert(0);
             *e += 1;
@@ -1732,6 +1852,7 @@ impl LanguageServer for Backend {
             state
                 .merge_and_publish(&uri, version, &text, false, root.as_deref())
                 .await;
+            state.announce_edit(&uri, &text).await;
         });
     }
 
@@ -1780,6 +1901,10 @@ impl LanguageServer for Backend {
         // the files nothing else includes, and their closures already
         // cover the fragments.
         //
+        // A root counts when it is named as an OpenSIPS configuration or
+        // open in the editor: any other `.cfg` in the workspace may be
+        // another program's.
+        //
         // Which file is a root is the include graph's answer, read the
         // same way the graph and the closures read: two readers would
         // be two answers about which file is a program.
@@ -1801,7 +1926,8 @@ impl LanguageServer for Backend {
         let open = self.open_docs_snapshot();
         let mut items = Vec::new();
         for path in &configs {
-            if graph.is_included(path) {
+            if graph.is_included(path) || !(logic::is_named_config(path) || open.contains_key(path))
+            {
                 continue;
             }
             let Some(uri) = Uri::from_file_path(path) else {
@@ -1884,23 +2010,22 @@ impl LanguageServer for Backend {
         // changes which file is a fragment of which
         self.invalidate_include_graph();
         // an open document whose include closure contains a changed
-        // file is answering from a stale read: re-check it
-        let open: Vec<(Uri, String)> = self
-            .docs
-            .iter()
-            .map(|e| (e.key().clone(), e.value().1.clone()))
-            .collect();
-        for (uri, text) in open {
-            let closure = self.closure_for(&uri, &text);
-            let own = uri.to_file_path().map(|p| p.into_owned());
-            if closure
-                .iter()
-                .any(|(p, _)| changed.contains(p) && Some(p) != own.as_ref())
-            {
-                // not something the user typed: if the warning on
-                // screen is no longer true, say so explicitly
-                self.spawn_check(uri, false);
+        // file is answering from a stale read: re-check it. So is one
+        // that is part of another root now, or of none: a deleted root
+        // is in no closure and names nothing.
+        let mut stale = self.open_dependents(&changed);
+        let open: Vec<Uri> = self.docs.iter().map(|e| e.key().clone()).collect();
+        for uri in open {
+            let root = self.analysis_root_of(&uri);
+            let moved = self.checked_under.get(&uri).is_some_and(|r| *r != root);
+            if moved && !stale.contains(&uri) {
+                stale.push(uri);
             }
+        }
+        for uri in stale {
+            // not something the user typed: if the warning on
+            // screen is no longer true, say so explicitly
+            self.spawn_check(uri, false);
         }
     }
 
@@ -1912,6 +2037,8 @@ impl LanguageServer for Backend {
         self.docs.remove(&p.text_document.uri);
         self.check_diags.remove(&p.text_document.uri);
         self.change_gen.remove(&p.text_document.uri);
+        self.announced.remove(&p.text_document.uri);
+        self.checked_under.remove(&p.text_document.uri);
         self.memo.evict(p.text_document.uri.as_str());
         // the buffer that outranked the disk copy is gone
         self.invalidate_include_graph();
@@ -1927,7 +2054,8 @@ impl LanguageServer for Backend {
         };
         let pos = p.text_document_position.position;
         // nothing typed in a comment is code, so nothing is offered
-        if analyze::in_comment(&text, State::offset_at(&text, pos)) {
+        let inside = analyze::open_at(&text, State::offset_at(&text, pos));
+        if inside == Class::Comment {
             return Ok(Some(CompletionResponse::Array(Vec::new())));
         }
         let prefix = State::line_prefix(&text, pos);
@@ -1990,9 +2118,10 @@ impl LanguageServer for Backend {
         let files = self.closure_for(&uri, &text);
         let cat = read_lock(&self.catalog);
         let core = read_lock(&self.core);
-        let snippets = *read_lock(&self.snippet_completions);
+        let snippets = *read_lock(&self.snippet_completions) && *read_lock(&self.snippet_support);
+        let in_string = inside == Class::Str;
         let items: Vec<CompletionItem> =
-            logic::completions_with_core_files(&cat, &core, &files, &prefix)
+            logic::completions_with_core_files(&cat, &core, &files, &prefix, in_string)
                 .into_iter()
                 .map(|c| {
                     // functions insert tabstop snippets unless disabled
@@ -2061,19 +2190,25 @@ impl LanguageServer for Backend {
         let Some(word) = analyze::word_at(line, byte_col) else {
             return Ok(None);
         };
+        let loaded = logic::loaded_modules_multi(&self.closure_for(&uri, &text));
         let cat = read_lock(&self.catalog);
         let core = read_lock(&self.core);
-        Ok(
-            logic::hover_markdown_at(&cat, &core, &text, &word, pos.line, byte_col as u32).map(
-                |md| Hover {
-                    contents: HoverContents::Markup(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: md,
-                    }),
-                    range: None,
-                },
-            ),
+        Ok(logic::hover_markdown_at(
+            &cat,
+            &core,
+            &loaded,
+            &text,
+            &word,
+            pos.line,
+            byte_col as u32,
         )
+        .map(|md| Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: md,
+            }),
+            range: None,
+        }))
     }
 
     async fn goto_definition(
@@ -2099,20 +2234,12 @@ impl LanguageServer for Backend {
             })));
         }
         // not defined in this file: search the include closure
-        let Some(name) = logic::route_symbol_at(&text, pos.line, byte_col) else {
+        let Some((name, ns)) = logic::route_symbol_ns_at(&text, pos.line, byte_col) else {
             return Ok(None);
         };
         let files = self.closure_for(&uri, &text);
         for (path, ftext) in files.iter().skip(1) {
-            if let Some(d) = analyze::route_blocks(ftext)
-                .into_iter()
-                .filter(|b| b.kind == "route")
-                .map(|b| Located {
-                    name: b.name,
-                    line: b.line,
-                    col: b.col,
-                })
-                .find(|d| d.name == name)
+            if let Some(d) = logic::definition_in(ftext, &name, &ns)
                 && let Some(target) = Uri::from_file_path(path)
             {
                 let def_line = State::doc_line(ftext, d.line);
@@ -2151,10 +2278,11 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
         let prefix = State::line_prefix(&text, pos);
+        let loaded = logic::loaded_modules_multi(&self.closure_for(&uri, &text));
         let cat = read_lock(&self.catalog);
         let core = read_lock(&self.core);
         Ok(
-            logic::signature_at(&cat, &core, &text, &prefix).map(|(sig, doc, active)| {
+            logic::signature_at(&cat, &core, &loaded, &prefix).map(|(sig, doc, active)| {
                 // parameter labels: TOP-LEVEL comma-separated pieces
                 // (nested parens like `$json(a)` stay intact)
                 let params: Vec<ParameterInformation> = logic::split_params(&sig)
@@ -2547,7 +2675,7 @@ impl LanguageServer for Backend {
         };
         let start_line_text = State::doc_line(&text, p.range.start.line);
         let covers_whole_lines = p.range.start.character == 0
-            && (sel_end > p.range.start.line
+            && (p.range.end.line > p.range.start.line
                 || p.range.end.character
                     >= analyze::byte_to_utf16(&start_line_text, start_line_text.len()));
         if covers_whole_lines
@@ -2593,14 +2721,11 @@ impl LanguageServer for Backend {
         // not untidiness: the real checker rejects the config
         let dups = logic::duplicate_loadmodules(&text);
         if !dups.is_empty() {
+            let lines = State::lines_of(&text);
             let edits: Vec<TextEdit> = dups
                 .iter()
-                .map(|line| TextEdit {
-                    // take the whole line including its newline
-                    range: Range {
-                        start: Position::new(*line, 0),
-                        end: Position::new(line + 1, 0),
-                    },
+                .map(|span| TextEdit {
+                    range: State::span_range(&lines, *span),
                     new_text: String::new(),
                 })
                 .collect();
@@ -2698,15 +2823,17 @@ impl LanguageServer for Backend {
         if !*read_lock(&self.inlay_parameter_names) {
             return Ok(Some(Vec::new()));
         }
-        let Some(text) = self.docs.get(&p.text_document.uri).map(|d| d.1.clone()) else {
+        let uri = p.text_document.uri;
+        let Some(text) = self.docs.get(&uri).map(|d| d.1.clone()) else {
             return Ok(None);
         };
+        let loaded = logic::loaded_modules_multi(&self.closure_for(&uri, &text));
         let cat = read_lock(&self.catalog);
         let core = read_lock(&self.core);
         // the client asks for a viewport, so only pay for what is on
         // screen
         let lines = State::lines_of(&text);
-        let hints = logic::parameter_hints(&cat, &core, &text)
+        let hints = logic::parameter_hints(&cat, &core, &loaded, &text)
             .into_iter()
             .filter(|h| h.line >= p.range.start.line && h.line <= p.range.end.line)
             .map(|h| {

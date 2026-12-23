@@ -5,6 +5,7 @@
 //! validation is delegated to `opensips -C` (see `diag`).
 
 use regex::Regex;
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -19,10 +20,14 @@ pub struct Located {
     pub col: u32,
 }
 
+/// What a byte of a configuration is part of.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Class {
+pub enum Class {
+    /// Statements, names and everything else the parser acts on.
     Code,
+    /// A string of either quote, the quotes included.
     Str,
+    /// A `#` or a block comment.
     Comment,
     /// The inside of `$(...)` or `$name(...)`: cfg.lex reads it in
     /// state SCRIPTVARS as part of one SCRIPTVAR token while a
@@ -37,14 +42,32 @@ pub(crate) fn classify(text: &str) -> Vec<Class> {
     scan(text).0
 }
 
-/// Whether byte offset `at` (a cursor sitting before that byte) is
-/// inside a comment: the text before it opens one it has not closed.
-/// A `#` comment runs to its newline, so the end of that line is still
-/// in it; a nested block comment ends only at the `*/` that brings its
-/// depth back to zero.
-pub fn in_comment(text: &str, at: usize) -> bool {
-    let at = at.min(text.len());
-    text.is_char_boundary(at) && scan(&text[..at]).1 == Class::Comment
+/// What a cursor before byte offset `at` stands in: what the text before
+/// it opens and has not closed. A `#` comment runs to its newline, so the
+/// end of that line is still in it; a nested block comment ends only at
+/// the `*/` that brings its depth back to zero.
+pub fn open_at(text: &str, at: usize) -> Class {
+    match text.get(..at.min(text.len())) {
+        Some(before) => scan(before).1,
+        None => Class::Code,
+    }
+}
+
+/// `text` with each comment byte replaced by a space, so an offset in
+/// the copy is the same offset in `text`; `text` itself when it holds no
+/// comment. `cfg.lex:738-748` drops a comment wherever a token may stand,
+/// so a pattern spanning tokens is matched on this.
+fn without_comments<'a>(text: &'a str, classes: &[Class]) -> Cow<'a, str> {
+    if !classes.contains(&Class::Comment) {
+        return Cow::Borrowed(text);
+    }
+    let mut b = text.as_bytes().to_vec();
+    for (byte, class) in b.iter_mut().zip(classes) {
+        if *class == Class::Comment {
+            *byte = b' ';
+        }
+    }
+    Cow::Owned(String::from_utf8(b).expect("a comment starts and ends at ASCII characters"))
 }
 
 /// [`classify`] plus what the scanner is still inside when the text
@@ -249,8 +272,10 @@ pub struct Call {
     /// 0-based start column of the name.
     pub col: u32,
     /// 0-based (line, col) of the first real character of each
-    /// top-level argument.  Empty for a call with no arguments.
-    pub args: Vec<(u32, u32)>,
+    /// top-level argument, or `None` for one left blank: `f(a, , b)`
+    /// passes nothing for its second parameter (`cfg.y:2268-2291`).
+    /// Empty for a call with no arguments.
+    pub args: Vec<Option<(u32, u32)>>,
 }
 
 /// Every `name(...)` call in code position, with its argument
@@ -293,7 +318,11 @@ pub fn calls(text: &str) -> Vec<Call> {
             continue;
         }
         let args = arg_starts(text, j)
-            .map(|v| v.into_iter().map(|a| lines.line_col(a)).collect())
+            .map(|v| {
+                v.into_iter()
+                    .map(|a| a.map(|a| lines.line_col(a)))
+                    .collect()
+            })
             .unwrap_or_default();
         let (line, col) = lines.line_col(name_start);
         out.push(Call {
@@ -308,14 +337,19 @@ pub fn calls(text: &str) -> Vec<Call> {
 }
 
 /// Byte offsets of the first real character of each top-level
-/// argument of the call whose `(` is at `open`; `None` when the list
-/// never closes.  Nesting and quotes are tracked, so a comma inside
-/// either is not a separator, and a blank argument is left out.
-fn arg_starts(text: &str, open: usize) -> Option<Vec<usize>> {
+/// argument of the call whose `(` is at `open`, `None` for a blank one;
+/// `None` altogether when the list never closes.  Nesting and quotes
+/// are tracked, so a comma inside either is not a separator.
+fn arg_starts(text: &str, open: usize) -> Option<Vec<Option<usize>>> {
     let b = text.as_bytes();
     let mut depth = 0i32;
     let mut quote: Option<u8> = None;
     let mut seg_start = open + 1;
+    let start_in = |from: usize, to: usize| {
+        text[from..to]
+            .find(|c: char| !c.is_whitespace())
+            .map(|off| from + off)
+    };
     let mut args = Vec::new();
     let mut k = open;
     while k < b.len() {
@@ -336,12 +370,16 @@ fn arg_starts(text: &str, open: usize) -> Option<Vec<usize>> {
                 b')' => {
                     depth -= 1;
                     if depth == 0 {
-                        push_arg(text, seg_start, k, &mut args);
+                        let last = start_in(seg_start, k);
+                        // `f()` has no argument, not a blank one
+                        if last.is_some() || !args.is_empty() {
+                            args.push(last);
+                        }
                         return Some(args);
                     }
                 }
                 b',' if depth == 1 => {
-                    push_arg(text, seg_start, k, &mut args);
+                    args.push(start_in(seg_start, k));
                     seg_start = k + 1;
                 }
                 _ => {}
@@ -350,14 +388,6 @@ fn arg_starts(text: &str, open: usize) -> Option<Vec<usize>> {
         k += 1;
     }
     None
-}
-
-/// Record where `text[from..to]` starts, unless it is blank.
-fn push_arg(text: &str, from: usize, to: usize, out: &mut Vec<usize>) {
-    let seg = &text[from..to.min(text.len())];
-    if let Some(off) = seg.find(|c: char| !c.is_whitespace()) {
-        out.push(from + off);
-    }
 }
 
 /// Every `loadmodule "x.so"` in code position, as bare module names.
@@ -454,7 +484,8 @@ pub struct Block {
 
 /// [`route_defs`] with block extents: braces are matched through the
 /// comment/string classifier, so a `}` in a string or comment does not
-/// close a block; an unterminated block extends to end of text.
+/// close a block; an unterminated block extends to end of text. A
+/// comment between the tokens of the header does not hide the block.
 ///
 /// # Panics
 ///
@@ -464,8 +495,9 @@ pub fn route_blocks(text: &str) -> Vec<Block> {
     let classes = classify(text);
     let lines = Lines::new(text);
     let b = text.as_bytes();
+    let code = without_comments(text, &classes);
     let mut out = Vec::new();
-    for c in re_route_def().captures_iter(text) {
+    for c in re_route_def().captures_iter(&code) {
         let whole = c.get(0).expect("group 0 is the whole match");
         let start = whole.start();
         if classes.get(start) != Some(&Class::Code) {
@@ -556,7 +588,7 @@ fn resume_route_refs(text: &str) -> Vec<Located> {
         let Some(args) = arg_starts(text, m.end() - 1) else {
             continue;
         };
-        let Some(&at) = args.get(1) else {
+        let Some(&Some(at)) = args.get(1) else {
             continue;
         };
         // a quoted name is read inside its quotes; a bare one is an
@@ -589,6 +621,18 @@ fn resume_route_refs(text: &str) -> Vec<Located> {
     out
 }
 
+/// The kind of block a `t_on_*` function arms: tm resolves each name in
+/// a table of its own (`modules/tm/tm.c`: `fixup_froute`,
+/// `fixup_rroute`, `fixup_broute`).
+pub(crate) fn armed_kind(function: &str) -> Option<&'static str> {
+    match function {
+        "t_on_failure" => Some("failure_route"),
+        "t_on_reply" => Some("onreply_route"),
+        "t_on_branch" => Some("branch_route"),
+        _ => None,
+    }
+}
+
 static_regex!(
     re_armed_route,
     r#"(t_on_failure|t_on_reply|t_on_branch)\s*\(\s*(?:"([A-Za-z0-9_.:-]+)"|'([A-Za-z0-9_.:-]+)')\s*\)"#
@@ -597,11 +641,9 @@ static_regex!(
 /// Every route name passed to `t_on_failure`, `t_on_reply` or
 /// `t_on_branch`, with the block kind it names.
 ///
-/// tm resolves each one in its own table (`modules/tm/tm.c`:
-/// `fixup_froute`, `fixup_rroute`, `fixup_broute`).  `opensips -C`
-/// accepts the name double- or single-quoted and rejects it bare; a
-/// string carrying a pseudo-variable is not a fixed name and is not
-/// matched.
+/// `opensips -C` accepts the name double- or single-quoted and rejects
+/// it bare; a string carrying a pseudo-variable is not a fixed name and
+/// is not matched.
 ///
 /// # Panics
 ///
@@ -618,10 +660,8 @@ pub fn armed_route_refs(text: &str) -> Vec<(Located, &'static str)> {
         if classes.get(start) != Some(&Class::Code) || (start > 0 && is_word(b[start - 1])) {
             continue;
         }
-        let kind = match &c[1] {
-            "t_on_failure" => "failure_route",
-            "t_on_reply" => "onreply_route",
-            _ => "branch_route",
+        let Some(kind) = armed_kind(&c[1]) else {
+            continue;
         };
         let name = c
             .get(2)

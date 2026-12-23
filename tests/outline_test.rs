@@ -354,3 +354,39 @@ fn every_outline_entry_of_every_shipped_config_is_well_formed() {
         bad.join("\n")
     );
 }
+
+/// Editors ask for the outline of every file they open, and each level
+/// of it is a level of recursion for whoever writes or reads it. The
+/// outline stops at a depth no configuration reaches; what stands at
+/// that depth keeps its place, and the entries after it are listed.
+#[test]
+fn the_outline_stops_at_a_bounded_depth() {
+    let depth = |syms: &[Sym]| {
+        let mut n = 0;
+        let mut level = syms.iter().find(|s| s.name != "route[after]");
+        while let Some(s) = level {
+            n += 1;
+            level = s.children.first();
+        }
+        n
+    };
+    let nested = |levels: usize| {
+        format!(
+            "route {{\n{}{}}}\nroute[after] {{ exit; }}\n",
+            "if(1){\n".repeat(levels),
+            "}\n".repeat(levels)
+        )
+    };
+    // the deepest nesting of any shipped config is 6
+    assert_eq!(depth(&outline::outline(&nested(40))), 41, "every level");
+    let syms = outline::outline(&nested(3_000));
+    assert_eq!(depth(&syms), 50, "the bound");
+    assert_eq!(syms.len(), 2, "the route after it is still listed");
+
+    // the innermost ranges are the ones a selection grows through first
+    let text = nested(3_000);
+    let chain = outline::selection_chain(&text, text.find('}').unwrap());
+    assert!(chain.len() <= 52, "{} ranges", chain.len());
+    let last = chain.last().unwrap();
+    assert_eq!((last.start_line, last.start_col), (0, 0), "the document");
+}

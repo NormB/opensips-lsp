@@ -17,13 +17,15 @@ let catalogueText: string | undefined;
 const OPENSIPS_LANGUAGE = 'opensips-cfg';
 
 /// Show the item when the active editor is an OpenSIPS config and the
-/// server has said what it is using; hide it otherwise.
+/// server has said what it is using; hide it otherwise, and while no
+/// server runs.
 function refreshCatalogueStatus(): void {
     if (!catalogueStatus) {
         return;
     }
     const active = vscode.window.activeTextEditor;
-    const relevant = active?.document?.languageId === OPENSIPS_LANGUAGE;
+    const relevant =
+        client !== undefined && active?.document?.languageId === OPENSIPS_LANGUAGE;
     if (!relevant) {
         catalogueStatus.hide();
         return;
@@ -100,12 +102,22 @@ function buildClient(context: vscode.ExtensionContext): LanguageClient {
             opensipsVersion: cfg.get<string>('opensipsVersion', ''),
         },
     };
-    return new LanguageClient(
+    const built = new LanguageClient(
         'opensipsLsp',
         'OpenSIPS LSP',
         serverOptions,
         clientOptions,
     );
+    // the server names its catalogue once it is settled, and again
+    // whenever it changes
+    built.onNotification(
+        'opensipsLsp/catalogue',
+        (p: { describe?: string }) => {
+            catalogueText = p?.describe;
+            refreshCatalogueStatus();
+        },
+    );
+    return built;
 }
 
 /** Give an included fragment the language its root has.
@@ -161,22 +173,55 @@ function associateOpenDocuments(): void {
     }
 }
 
-async function restart(context: vscode.ExtensionContext): Promise<void> {
-    if (client) {
-        await client.stop();
+/// The starts and stops asked for so far, one after the other: two at
+/// once would leave two servers running.
+let lifecycle: Promise<void> = Promise.resolve();
+/// A restart waits in `lifecycle`. It reads the settings when its turn
+/// comes, so it covers every change made until then.
+let restartQueued = false;
+
+async function stopClient(): Promise<void> {
+    const old = client;
+    client = undefined;
+    catalogueText = undefined;
+    refreshCatalogueStatus();
+    try {
+        await old?.stop();
+    } catch {
+        // a client whose server never came up refuses to stop, and
+        // there is nothing to stop
     }
-    client = buildClient(context);
-    await client.start();
-    associateOpenDocuments();
+}
+
+/** Stop the server that runs, if any, and start one with the current
+ *  settings unless `opensipsLsp.enable` is off. */
+function restart(context: vscode.ExtensionContext): Promise<void> {
+    if (restartQueued) {
+        return lifecycle;
+    }
+    restartQueued = true;
+    lifecycle = lifecycle.then(async () => {
+        restartQueued = false;
+        await stopClient();
+        if (!vscode.workspace
+            .getConfiguration('opensipsLsp')
+            .get<boolean>('enable', true)) {
+            return;
+        }
+        client = buildClient(context);
+        try {
+            await client.start();
+        } catch {
+            // the language client has shown the user why
+            return;
+        }
+        associateOpenDocuments();
+    });
+    return lifecycle;
 }
 
 export function activate(context: vscode.ExtensionContext) {
-    if (!vscode.workspace
-        .getConfiguration('opensipsLsp')
-        .get<boolean>('enable', true)) {
-        return;
-    }
-    client = buildClient(context);
+    void restart(context);
     catalogueStatus = vscode.window.createStatusBarItem(
         vscode.StatusBarAlignment.Right,
         100,
@@ -207,18 +252,6 @@ export function activate(context: vscode.ExtensionContext) {
             }
         }),
     );
-    void client.start().then(() => {
-        // the server names its catalogue once it is settled, and again
-        // whenever it changes
-        client?.onNotification(
-            'opensipsLsp/catalogue',
-            (p: { describe?: string }) => {
-                catalogueText = p?.describe;
-                refreshCatalogueStatus();
-            },
-        );
-        return associateOpenDocuments();
-    });
     context.subscriptions.push(
         vscode.workspace.onDidOpenTextDocument((d) => void associateIfIncluded(d)),
     );
@@ -267,5 +300,6 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate(): Thenable<void> | undefined {
-    return client?.stop();
+    lifecycle = lifecycle.then(stopClient);
+    return lifecycle;
 }

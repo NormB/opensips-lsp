@@ -438,3 +438,155 @@ fn check_says_when_the_include_closure_stops_at_its_bound() {
         assert_eq!(said, warned, "{includes} includes:\n{stdout}");
     }
 }
+
+/// A git hook passes the path as it stands in the repository. Every
+/// spelling of a fragment finds the root one level up.
+#[test]
+fn a_fragment_finds_its_root_from_every_spelling_of_its_path() {
+    let dir = setup("spelling");
+    std::fs::create_dir_all(dir.join("inc")).unwrap();
+    std::fs::write(
+        dir.join("opensips.cfg"),
+        "include_file \"inc/r.cfg\"\nroute[main_helper] {\n    exit;\n}\nroute {\n    route(r);\n}\n",
+    )
+    .unwrap();
+    let frag = dir.join("inc/r.cfg");
+    std::fs::write(&frag, "route[r] {\n    route(main_helper);\n}\n").unwrap();
+    let absolute = frag.display().to_string();
+    for (cwd, spelled) in [
+        (dir.to_path_buf(), "inc/r.cfg"),
+        (dir.to_path_buf(), "./inc/r.cfg"),
+        (dir.join("inc"), "r.cfg"),
+        (dir.join("inc"), "../inc/r.cfg"),
+        (dir.to_path_buf(), absolute.as_str()),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_opensips-lsp"))
+            .current_dir(&cwd)
+            .args(["check", "--strict", "--bin", "", spelled])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(out.status.code(), Some(0), "{spelled}: {stdout}");
+    }
+    // a finding is printed under the name the user gave
+    std::fs::write(&frag, "route[r] {\n    route(gone);\n}\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_opensips-lsp"))
+        .current_dir(&*dir)
+        .args(["check", "--bin", "", "inc/r.cfg"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        stdout.starts_with("inc/r.cfg:2:11: warning: route 'gone'"),
+        "{stdout}"
+    );
+}
+
+/// The checker runs in the config's directory and names an included
+/// file the way the include wrote it. The error lands on the directive,
+/// also when the include has the name of the config itself.
+#[test]
+fn an_error_in_a_relative_include_lands_on_its_directive() {
+    let bin = common::required_env("OPENSIPS_LSP_TEST_BIN");
+    for name in ["r.cfg", "opensips.cfg"] {
+        let dir = setup(&format!("relinc-{name}"));
+        std::fs::create_dir_all(dir.join("inc")).unwrap();
+        std::fs::write(
+            dir.join("opensips.cfg"),
+            format!("log_level=2\n\n\ninclude_file \"inc/{name}\"\nroute {{\n    exit;\n}}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("inc").join(name),
+            "route[r] {\n    exit exit;\n}\n",
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_opensips-lsp"))
+            .current_dir("/")
+            .args(["check", "--bin", &bin])
+            .arg(dir.join("opensips.cfg"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let errors: Vec<&str> = stdout.lines().filter(|l| l.contains(": error: ")).collect();
+        assert!(!errors.is_empty(), "the include is broken: {stdout}");
+        assert!(
+            errors
+                .iter()
+                .filter(|l| l.contains("in included file"))
+                .all(|l| l.contains("opensips.cfg:4:1: "))
+                && errors.iter().any(|l| l.contains("in included file")),
+            "the include stands on line 4: {stdout}"
+        );
+    }
+}
+
+/// A stub checker at `path` that finds one error in any config.
+fn failing_checker(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        "#!/bin/sh\nfor a in \"$@\"; do cfg=\"$a\"; done\necho \"CRITICAL:core:yyerror: parse error in $cfg:2:5-9: planted error\" >&2\nexit 255\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// No binary named: static analysis alone, whether or not an `opensips`
+/// is on `PATH`.
+#[test]
+fn check_without_a_binary_runs_the_analyzer_only() {
+    let dir = setup("nobin");
+    std::fs::write(dir.join("a.cfg"), "route {\n    route(missing);\n}\n").unwrap();
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    failing_checker(&dir.join("full/opensips"));
+    for path in ["empty", "full"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_opensips-lsp"))
+            .current_dir(&dir)
+            .args(["check", "a.cfg"])
+            .env_remove("OPENSIPS_LSP_BIN")
+            .env("PATH", format!("{}:/bin", dir.join(path).display()))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "a.cfg:2:11: warning: route 'missing' is not defined here or in included files\n",
+            "PATH={path}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(0), "PATH={path}");
+    }
+}
+
+/// A relative path to the binary starts where the command was run, and a
+/// bare name is looked up on `PATH`.
+#[test]
+fn check_finds_the_binary_from_the_callers_directory() {
+    let dir = setup("relbin");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/a.cfg"), "route {\n    exit;\n}\n").unwrap();
+    failing_checker(&dir.join("tools/checker"));
+    let path = format!("{}:/bin", dir.join("tools").display());
+    for bin in ["tools/checker", "./tools/checker", "checker"] {
+        for by_flag in [true, false] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_opensips-lsp"));
+            cmd.current_dir(&dir)
+                .arg("check")
+                .env_remove("OPENSIPS_LSP_BIN")
+                .env("PATH", &path);
+            if by_flag {
+                cmd.args(["--bin", bin]);
+            } else {
+                cmd.env("OPENSIPS_LSP_BIN", bin);
+            }
+            let out = cmd.arg("sub/a.cfg").output().unwrap();
+            assert!(
+                String::from_utf8_lossy(&out.stdout)
+                    .contains("sub/a.cfg:2:5: error: planted error"),
+                "{bin}, by flag {by_flag}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
