@@ -75,6 +75,10 @@ jobs:
         # a skipped test is a failed test here, so the suite refuses to
         # run without this; the same script is what a human runs
         run: scripts/proof-env.sh
+      - name: install the pinned tree-sitter CLI the grammar tests run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/tree-sitter-cli.sh
       - name: tests (unit + integration + stdio e2e + proofs)
         run: cargo test --all-targets
       - name: rustdoc (missing docs are errors)
@@ -124,8 +128,14 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20
-      - run: npx --yes tree-sitter-cli@0.26 generate
-      - run: npx --yes tree-sitter-cli@0.26 test
+      - name: generate and test with the pinned tree-sitter CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cli="$(../scripts/tree-sitter-cli.sh)"
+          "$cli" generate
+          "$cli" test
 
   grammar-sanitizers:
     name: tree-sitter grammar under ASan and UBSan
@@ -144,6 +154,10 @@ jobs:
             build-essential bison flex libssl-dev pkg-config
       - name: provision the OpenSIPS trees whose .cfg files are parsed
         run: scripts/proof-env.sh
+      - name: install the pinned tree-sitter CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/tree-sitter-cli.sh
       # scanner.c and parser.c are C that editors compile and load.  A
       # check that cannot fail proves nothing, so the job first plants a
       # one-byte out-of-bounds read and a signed overflow in a copy of
