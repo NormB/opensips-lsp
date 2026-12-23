@@ -113,26 +113,38 @@ jobs:
 
   # A pull request audits its dependencies only when it changes them, so
   # an advisory published upstream is first seen here, at night. One open
-  # issue collects the failures until someone closes it.
+  # issue collects the failures; the next run on `main` that passes, a
+  # re-run of the failed one included, closes it (scripts/nightly-issue.sh).
   nightly-issue:
     name: file the nightly failure as an issue
     needs: [ci-full-success]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
       issues: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          title="Nightly CI full failed"
-          body="The nightly CI full run on $GITHUB_SHA failed: $RUN"
-          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title \
-            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
-          else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
-          fi
+        run: scripts/nightly-issue.sh failed
+
+  nightly-issue-close:
+    name: close the nightly failure's issue
+    needs: [ci-full-success]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/nightly-issue.sh passed

@@ -169,7 +169,11 @@ Monday.
 - The cargo audit job runs on a pull request only when it changes
   `Cargo.toml`, a `Cargo.lock`, `scripts/gate.sh` or `ci.yml`. An
   advisory published upstream fails the nightly run, which opens or
-  updates the issue "Nightly CI full failed".
+  updates the issue "Nightly CI full failed"; the next run on `main` that
+  passes closes it.
+- GitHub cancels a job that no hosted runner takes, and the run ends as
+  failed. `rerun-not-acquired.yml` re-runs the failed jobs of such a run,
+  for up to six hours; a run in which any job failed on its own is left.
 
 ## Changelog entries
 

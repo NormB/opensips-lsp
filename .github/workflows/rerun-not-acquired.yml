@@ -1,0 +1,55 @@
+name: Re-run jobs no runner took
+
+# GitHub cancels a job that no hosted runner takes, and its run ends as
+# failed although nothing ran red. This re-runs the failed jobs of such a
+# run. scripts/rerun-not-acquired.py holds the whole decision and its
+# limits; tests/rerun_not_acquired_test.rs drives it.
+#
+# `workflow_run` runs this file and the script from the default branch,
+# never from a pull request, and the event's values reach the shell only
+# through `env:`. Started by hand it prints the decision for one run and
+# changes nothing.
+on:
+  workflow_run:
+    workflows: [CI, CI full, Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run to print the decision for (nothing is re-run)'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run jobs that never started
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.event.workflow_run.conclusion == 'failure'
+      || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = workflow_run ]; then
+            python3 -I scripts/rerun-not-acquired.py --repo "$GITHUB_REPOSITORY" \
+              --run-id "$EVENT_RUN_ID" --attempt "$EVENT_ATTEMPT" --apply
+          else
+            python3 -I scripts/rerun-not-acquired.py --repo "$GITHUB_REPOSITORY" --run-id "$INPUT_RUN_ID"
+          fi

@@ -15,10 +15,11 @@
 #   scripts/grammar-sanitize.sh plant <grammar-dir> <cfg-dir>...
 #
 # CI runs both (.github/workflows/ci.yml, job grammar-sanitizers).  Needs
-# gcc with its sanitizer runtimes, and npx for tree-sitter-cli 0.26.
+# gcc with its sanitizer runtimes; scripts/tree-sitter-cli.sh gives the CLI.
 set -euo pipefail
 
 CC="${CC:-gcc}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # Every work directory is made under this one, which is removed when the
 # script exits however it exits: `fail` exits from inside functions and
@@ -38,14 +39,11 @@ check() {
 	work="$(mktemp -d -p "$ROOT_TMP")"
 	mkdir -p "$work/libdir" "$work/reports"
 
-	# The native CLI binary, not npx or the package's node launcher:
-	# everything below runs with the sanitizer runtimes preloaded, and
-	# node should not run under them.
-	local launcher ts
-	launcher="$(cd "$grammar" && npx --yes -p tree-sitter-cli@0.26 -c 'command -v tree-sitter')"
-	ts="$(dirname "$(readlink -f "$launcher")")/tree-sitter"
-	[ -x "$ts" ] && [ "$(head -c 4 "$ts" | od -An -c | tr -d ' ')" = '177ELF' ] ||
-		fail "no native tree-sitter binary next to $launcher"
+	# The native CLI binary: everything below runs with the sanitizer
+	# runtimes preloaded. `plant` calls this function where `set -e` is
+	# off, so the failure is checked here.
+	local ts
+	ts="$("$HERE/tree-sitter-cli.sh")" || fail "the tree-sitter CLI could not be installed (see above)"
 
 	"$CC" -shared -fPIC -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-I "$grammar/src" "$grammar/src/parser.c" "$grammar/src/scanner.c" \
