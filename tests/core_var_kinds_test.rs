@@ -168,7 +168,7 @@ fn hovering_avp_and_var_answers_with_their_documentation() {
     let core = &opensips_lsp::catalog::builtin_core().core;
     let body = "route {\n    $var(a) = 1;\n    $avp(b) = $var(a);\n}\n";
     for (word, line, col) in [("$var", 1u32, 4u32), ("$avp", 2, 4)] {
-        let got = opensips_lsp::logic::hover_markdown_at(&[], core, body, word, line, col)
+        let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], body, word, line, col)
             .unwrap_or_else(|| panic!("{word} must hover"));
         assert!(got.contains(word), "the hover must name it: {got:?}");
         assert!(

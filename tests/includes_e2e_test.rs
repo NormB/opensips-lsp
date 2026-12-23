@@ -435,3 +435,124 @@ fn a_root_whose_closure_stops_at_the_bound_is_told_so() {
     assert_eq!(d["range"]["start"]["line"], 0, "{d}");
     let _ = child.kill();
 }
+
+/// The name in `t_on_failure("fwd")` is a failure route's, here and in
+/// the included files; a `route[fwd]` is a different thing.
+#[test]
+fn a_failure_route_name_is_not_a_route_name_in_an_include() {
+    let base_scratch = common::Scratch::new("oslsp-ns");
+    let base = base_scratch.path().to_path_buf();
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(
+        base.join("inc.cfg"),
+        "route[fwd] {\n    exit;\n}\nroute[only] {\n    exit;\n}\nfailure_route[far] {\n    exit;\n}\n",
+    )
+    .unwrap();
+    let text = "include_file \"inc.cfg\"\nroute {\n    t_on_failure(\"fwd\");\n    t_on_failure(\"far\");\n    t_on_failure(\"only\");\n}\nfailure_route[fwd] {\n    exit;\n}\n";
+    let uri = format!("file://{}", base.join("main.cfg").display());
+    let (mut child, rx, mut stdin) = start(&base, serde_json::json!({"opensipsPath":""}));
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"languageId":"opensips-cfg","version":1,"text":text}}}),
+    );
+    for (id, line, ch, want) in [
+        (10, 2, 19, Some(("main.cfg", 6))),
+        (11, 6, 15, Some(("main.cfg", 6))),
+        (12, 3, 19, Some(("inc.cfg", 6))),
+        (13, 4, 19, None),
+    ] {
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","id":id,"method":"textDocument/definition","params":{
+            "textDocument":{"uri":uri},"position":{"line":line,"character":ch}}}),
+        );
+        let v = common::wait_for(&rx, |v| v["id"] == id, "definition");
+        let got = v["result"]["uri"].as_str().map(|u| {
+            (
+                u.rsplit('/').next().unwrap_or(""),
+                v["result"]["range"]["start"]["line"].as_i64().unwrap(),
+            )
+        });
+        assert_eq!(got, want, "line {line}: {v}");
+    }
+    child.kill().ok();
+}
+
+/// An edit that adds or removes a route, or an include, changes what
+/// the other open files of the configuration may call.
+#[test]
+fn an_edit_to_a_fragment_republishes_the_open_root() {
+    let base_scratch = common::Scratch::new("oslsp-l3");
+    let base = base_scratch.path().to_path_buf();
+    let (uri, text) = setup(&base);
+    let inc = base.join("inc.cfg");
+    std::fs::write(&inc, "route[other] {\n    exit;\n}\n").unwrap();
+    std::fs::write(base.join("deep.cfg"), "route[helper] {\n    exit;\n}\n").unwrap();
+    let inc_uri = format!("file://{}", inc.display());
+    let (mut child, rx, mut stdin) = start(&base, serde_json::json!({"opensipsPath":""}));
+    for (u, t) in [
+        (&uri, text.as_str()),
+        (&inc_uri, "route[other] {\n    exit;\n}\n"),
+    ] {
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":u,"languageId":"opensips-cfg","version":1,"text":t}}}),
+        );
+    }
+    let root_says = |helper_missing: bool, what: &str| {
+        common::wait_for(
+            &rx,
+            |v| {
+                v["method"] == "textDocument/publishDiagnostics"
+                    && v["params"]["uri"] == uri
+                    && v["params"]["diagnostics"].to_string().contains("helper") == helper_missing
+            },
+            what,
+        )
+    };
+    root_says(true, "the root's own warning");
+    for (version, fragment, missing) in [
+        // two edits in a row: the pass that runs compares with the text
+        // before the first
+        (2, "route[helper] {\n    exit;\n}\n", None),
+        (3, "route[helper] {\n    exit;\n}\n#\n", Some(false)),
+        (4, "route[other] {\n    exit;\n}\n", Some(true)),
+        (5, "include_file \"deep.cfg\"\n", Some(false)),
+    ] {
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+            "textDocument":{"uri":inc_uri,"version":version},
+            "contentChanges":[{"text":fragment}]}}),
+        );
+        if let Some(missing) = missing {
+            root_says(missing, &format!("the root after edit {version}"));
+        }
+    }
+    // an edit that leaves the routes alone says nothing about the root
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+        "textDocument":{"uri":inc_uri,"version":6},
+        "contentChanges":[{"text":"include_file \"deep.cfg\"\n# more\n"}]}}),
+    );
+    common::wait_for(
+        &rx,
+        |v| {
+            assert_ne!(
+                v["params"]["uri"], uri,
+                "the root was published again for an edit that defines nothing new"
+            );
+            v["params"]["uri"] == inc_uri && v["params"]["version"] == 6
+        },
+        "the fragment's own publish",
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        rx.try_iter().all(|v| v["params"]["uri"] != uri),
+        "the root was published again for an edit that defines nothing new"
+    );
+    child.kill().ok();
+}

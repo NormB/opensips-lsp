@@ -17,7 +17,8 @@ fn mk_tree(root: &Path) {
     );
     w(
         root.join("modules/othermod/README.md"),
-        "# othermod\n\n### Exported Functions\n\n#### other_func()\n\nOther things.\n",
+        "# othermod\n\n### Exported Functions\n\n#### other_func()\n\nOther things.\n\n\
+         #### my_func(first, second)\n\nThe other one.\n",
     );
     w(
         root.join("docs/manual/Script-CoreFunctions.md"),
@@ -538,4 +539,173 @@ fn completion_offers_nothing_inside_a_comment() {
         );
     }
     let _ = child.kill();
+}
+
+/// Boots the server on `doc` with the synthetic tree and the given
+/// client capabilities.
+fn boot(
+    tag: &str,
+    doc: &str,
+    capabilities: serde_json::Value,
+) -> (
+    common::Scratch,
+    Server,
+    std::sync::mpsc::Receiver<serde_json::Value>,
+    std::process::ChildStdin,
+    String,
+) {
+    let base = common::Scratch::new(&format!("oslsp-feat-{tag}"));
+    let tree = base.join("tree");
+    mk_tree(&tree);
+    let uri = format!("file://{}", base.join("c.cfg").display());
+    let mut child = Server::new(
+        Command::new(env!("CARGO_BIN_EXE_opensips-lsp"))
+            .env("OPENSIPS_LSP_BIN", "")
+            .env("OPENSIPS_LSP_SRC", tree.display().to_string())
+            .env(
+                "OPENSIPS_LSP_CACHE_DIR",
+                base.join("cache").display().to_string(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        &base,
+    );
+    let rx = common::spawn_reader(&mut child);
+    let mut stdin = child.stdin.take().unwrap();
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"capabilities":capabilities}}),
+    );
+    common::wait_for(&rx, |v| v["id"] == 1, "initialize");
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+    );
+    common::wait_for(
+        &rx,
+        |v| {
+            v["method"] == "window/logMessage"
+                && v["params"]["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("ready (")
+        },
+        "readiness",
+    );
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri,"languageId":"opensips-cfg","version":1,"text":doc}}}),
+    );
+    (base, child, rx, stdin, uri)
+}
+
+/// Two modules export `my_func`, and the one the configuration loads is
+/// loaded by a file it includes.
+#[test]
+fn a_module_loaded_in_an_included_file_is_loaded() {
+    let doc = "include_file \"modules.inc\"\nroute {\n    my_func(\"x\", \"y\");\n}\n";
+    let (base, mut child, rx, mut stdin, uri) = boot("included", doc, serde_json::json!({}));
+    std::fs::write(base.join("modules.inc"), "loadmodule \"othermod.so\"\n").unwrap();
+    let mut ask = |id: i64, method: &str, params: serde_json::Value| {
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+        );
+        common::wait_for(&rx, |v| v["id"] == id, method)["result"].clone()
+    };
+    let doc = serde_json::json!({"uri":uri});
+    let hover = ask(
+        10,
+        "textDocument/hover",
+        serde_json::json!({"textDocument":doc,"position":{"line":2,"character":6}}),
+    );
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|s| s.contains("module othermod")),
+        "{hover}"
+    );
+    let help = ask(
+        11,
+        "textDocument/signatureHelp",
+        serde_json::json!({"textDocument":doc,"position":{"line":2,"character":12}}),
+    );
+    assert_eq!(help["signatures"][0]["label"], "my_func(first, second)");
+    let hints = ask(
+        12,
+        "textDocument/inlayHint",
+        serde_json::json!({"textDocument":doc,
+            "range":{"start":{"line":0,"character":0},"end":{"line":4,"character":0}}}),
+    );
+    let hints: Vec<&str> = hints
+        .as_array()
+        .expect("hints")
+        .iter()
+        .map(|h| h["label"].as_str().expect("a label"))
+        .collect();
+    assert_eq!(hints, vec!["first:", "second:"]);
+    child.kill().ok();
+}
+
+/// Whether a position is in a string depends on the lines above it.
+#[test]
+fn completion_reads_a_string_that_spans_lines() {
+    let doc = "loadmodule \"mymod.so\"\nroute {\n    xlog(\"one\n    my_\n    two\"); my_\n}\n";
+    let (_scratch, mut child, rx, mut stdin, uri) = boot("span", doc, serde_json::json!({}));
+    for (id, line, ch, offered) in [(10, 3, 7, false), (11, 4, 14, true)] {
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","id":id,"method":"textDocument/completion","params":{
+                "textDocument":{"uri":uri},"position":{"line":line,"character":ch}}}),
+        );
+        let l = labels(&common::wait_for(&rx, |v| v["id"] == id, "completion"));
+        assert_eq!(
+            l.contains(&"my_func".to_string()),
+            offered,
+            "line {line} col {ch}: {l:?}"
+        );
+    }
+    let _ = child.kill();
+}
+
+/// LSP 3.17, `completionItem.snippetSupport`: a client that does not
+/// declare it inserts `$1` as text.
+#[test]
+fn a_client_without_snippet_support_gets_plain_completions() {
+    let doc = "loadmodule \"mymod.so\"\nroute {\n    my_\n}\n";
+    for (tag, capabilities, snippet) in [
+        ("plain", serde_json::json!({}), false),
+        (
+            "snippets",
+            serde_json::json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+            true,
+        ),
+    ] {
+        let (_scratch, mut child, rx, mut stdin, uri) = boot(tag, doc, capabilities);
+        // the live setting does not override what the client can do
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{
+                "settings":{"snippetCompletions":true}}}),
+        );
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","id":10,"method":"textDocument/completion","params":{
+                "textDocument":{"uri":uri},"position":{"line":2,"character":7}}}),
+        );
+        let v = common::wait_for(&rx, |v| v["id"] == 10, "completion");
+        let item = v["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["label"] == "my_func")
+            .expect("my_func offered");
+        assert_eq!(item["insertTextFormat"] == 2, snippet, "{tag}: {item}");
+        let _ = child.kill();
+    }
 }

@@ -174,3 +174,81 @@ fn a_document_without_duplicates_offers_no_removal() {
     );
     let _ = child.kill();
 }
+
+/// `cfg.y:1650`: a `loadmodule` is the keyword and a string, with no
+/// terminator, so one line can hold several. Only the repeated
+/// statement goes; the line goes with it when nothing else is on it.
+#[test]
+fn removing_a_duplicate_loadmodule_keeps_the_rest_of_its_line() {
+    let src = "loadmodule \"sl.so\" loadmodule \"tm.so\" loadmodule \"sl.so\"\n\
+               loadmodule \"tm.so\" # transactions, é\n\
+               /* é */ loadmodule \"tm.so\"\n\
+               \x20 loadmodule \"sl.so\" \n\
+               route {\n    exit;\n}\n";
+    let (_scratch, mut child, rx, mut stdin, uri) = boot("inline", src);
+    let acts = actions(&mut stdin, &rx, &uri, 2, 0, 0);
+    let organize = acts
+        .iter()
+        .find(|a| a["kind"] == "source.organizeImports")
+        .expect("an organize action");
+    assert_eq!(organize["title"], "Remove 4 duplicate loadmodule lines");
+    let edits = organize["edit"]["changes"][&uri].as_array().expect("edits");
+    let mut lines: Vec<Vec<u16>> = src
+        .split_inclusive('\n')
+        .map(|l| l.encode_utf16().collect())
+        .collect();
+    let mut at: Vec<(usize, usize, usize, usize)> = edits
+        .iter()
+        .map(|e| {
+            let n = |p: &str, f: &str| e["range"][p][f].as_u64().unwrap() as usize;
+            (
+                n("start", "line"),
+                n("start", "character"),
+                n("end", "line"),
+                n("end", "character"),
+            )
+        })
+        .collect();
+    at.sort_by_key(|e| Reverse((e.0, e.1)));
+    for (sl, sc, el, ec) in at {
+        let tail = lines[el][ec..].to_vec();
+        lines[sl].truncate(sc);
+        lines[sl].extend(tail);
+        lines.drain(sl + 1..=el);
+    }
+    let out: String = lines
+        .iter()
+        .map(|l| String::from_utf16(l).unwrap())
+        .collect();
+    assert_eq!(
+        out,
+        "loadmodule \"sl.so\" loadmodule \"tm.so\" \n \
+         # transactions, é\n\
+         /* é */ \n\
+         route {\n    exit;\n}\n",
+        "applied result:\n{out}"
+    );
+    let _ = child.kill();
+}
+
+/// Clicking a line number selects from its first column to the first
+/// column of the next line.
+#[test]
+fn one_whole_line_can_be_extracted_and_a_cursor_cannot() {
+    let src = "loadmodule \"tm.so\"\nroute {\n    xlog(\"one\");\n    exit;\n}\n";
+    let (_scratch, mut child, rx, mut stdin, uri) = boot("extract-line", src);
+    let mut offered = |id, from, to| {
+        actions(&mut stdin, &rx, &uri, id, from, to)
+            .into_iter()
+            .find(|a| a["kind"] == "refactor.extract")
+    };
+    let extract = offered(2, 2, 3).expect("an extract action for one line");
+    assert_eq!(
+        apply(src, &extract, &uri),
+        "loadmodule \"tm.so\"\nroute {\n    route(EXTRACTED);\n    exit;\n}\n\
+         route[EXTRACTED] {\n    xlog(\"one\");\n}\n",
+        "only the selected line moves"
+    );
+    assert!(offered(3, 2, 2).is_none(), "a cursor selects nothing");
+    let _ = child.kill();
+}

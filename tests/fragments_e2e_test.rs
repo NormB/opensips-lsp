@@ -1261,6 +1261,34 @@ fn the_filesystem_being_hostile_does_not_take_the_server_down() {
     let _ = child.kill();
 }
 
+/// Without its root an open fragment is a program of its own, and what
+/// only the root defined is missing from it.
+#[test]
+fn deleting_a_root_republishes_its_open_fragment() {
+    let (_scratch, base, root_uri, frag_uri) = setup("rootgone");
+    let (mut child, rx, mut stdin) = start(&base, "");
+    did_open(&mut stdin, &frag_uri, FRAG_TEXT);
+    let published = |v: &serde_json::Value| {
+        v["method"] == "textDocument/publishDiagnostics" && v["params"]["uri"] == frag_uri
+    };
+    let v = common::wait_for(&rx, published, "the fragment under its root");
+    let found = v["params"]["diagnostics"].to_string();
+    assert!(!found.contains("helper"), "the root defines it: {found}");
+
+    std::fs::remove_file(base.join("opensips.cfg")).unwrap();
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{
+            "changes":[{"uri": root_uri, "type":3}]}}),
+    );
+    common::wait_for(
+        &rx,
+        |v| published(v) && v["params"]["diagnostics"].to_string().contains("helper"),
+        "the fragment without its root",
+    );
+    let _ = child.kill();
+}
+
 /// Metamorphic: the same routes, whole and split, must be analysed
 /// identically.
 ///

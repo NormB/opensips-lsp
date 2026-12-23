@@ -398,3 +398,42 @@ fn the_shipped_samples_switch_is_left_as_it_is() {
         .collect();
     assert_eq!(moved, Vec::<u32>::new());
 }
+
+/// A line that starts inside a string or comment keeps its own layout,
+/// but the code after the literal counts for the lines below it.
+#[test]
+fn code_after_a_multi_line_literal_counts() {
+    let src = "route {\nif ($var(a) == \"one\ntwo\") {\nexit;\n}\n/* why\n*/ if (1) {\nxlog(\"a\nb\");\nexit;\n}\n}\nroute[x] {\nexit;\n}\n";
+    let want = "route {\n\tif ($var(a) == \"one\ntwo\") {\n\t\texit;\n\t}\n\t/* why\n*/ if (1) {\n\t\txlog(\"a\nb\");\n\t\texit;\n\t}\n}\nroute[x] {\n\texit;\n}\n";
+    assert_eq!(format::format(src, &tabs()), want);
+}
+
+/// `cfg.lex:735`: a string holds every byte up to its closing quote,
+/// blanks before a newline included, and a block comment's text is the
+/// author's.
+#[test]
+fn trailing_blanks_inside_a_string_or_a_comment_stay() {
+    for eol in ["\n", "\r\n"] {
+        let src = "route {\nxlog(\"line one   \n   line two\t\n end\");  \n/* why  \n  not  \n*/  \nexit; # done  \n}\n"
+            .replace('\n', eol);
+        let want = "route {\n\txlog(\"line one   \n   line two\t\n end\");  \n/* why  \n  not  \n*/  \n\texit; # done\n}\n"
+            .replace('\n', eol);
+        let out = format::format(&src, &tabs());
+        // the lines a literal continues into are left as they are, so
+        // only the line that opens one is at stake here
+        let line = |t: &str, n: usize| t.split(eol).nth(n).unwrap_or("").to_string();
+        assert_eq!(line(&out, 1), line(&want, 1), "the string's first line");
+        assert_eq!(line(&out, 2), line(&want, 2), "the string's second line");
+        assert_eq!(
+            line(&out, 4).trim_start(),
+            line(&want, 4),
+            "the comment's first line"
+        );
+        assert_eq!(line(&out, 5), line(&want, 5), "the comment's second line");
+        assert_eq!(
+            line(&out, 7).trim_start(),
+            "exit; # done",
+            "blanks after code and after a `#` comment go"
+        );
+    }
+}

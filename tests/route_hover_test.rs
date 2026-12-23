@@ -127,7 +127,7 @@ fn hovering_a_route_type_answers_with_its_documentation() {
         "failure_route",
     ] {
         let body = format!("{kind} {{\n    xlog(\"x\");\n}}\n");
-        let got = opensips_lsp::logic::hover_markdown_at(&[], core, &body, kind, 0, 0)
+        let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], &body, kind, 0, 0)
             .unwrap_or_else(|| panic!("{kind} must hover"));
         assert!(
             got.contains(kind),
@@ -147,7 +147,7 @@ fn hovering_a_route_type_answers_with_its_documentation() {
 fn bare_route_hovers_as_a_type_where_it_defines_a_block() {
     let core = &opensips_lsp::catalog::builtin_core().core;
     let definition = "route[MAIN] {\n    xlog(\"x\");\n}\n";
-    let got = opensips_lsp::logic::hover_markdown_at(&[], core, definition, "route", 0, 0)
+    let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], definition, "route", 0, 0)
         .expect("route must hover");
     assert!(
         got.to_lowercase().contains("route type"),
@@ -155,7 +155,7 @@ fn bare_route_hovers_as_a_type_where_it_defines_a_block() {
     );
 
     let call = "route {\n    route(MAIN);\n}\n";
-    let got = opensips_lsp::logic::hover_markdown_at(&[], core, call, "route", 1, 4)
+    let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], call, "route", 1, 4)
         .expect("route must hover at a call too");
     assert!(
         got.contains("route(name"),
@@ -228,7 +228,7 @@ fn a_route_type_with_no_rival_meaning_hovers_anywhere() {
             !core.functions.iter().any(|f| f.name == kind),
             "{kind} must have no rival core function, or this test proves nothing"
         );
-        let got = opensips_lsp::logic::hover_markdown_at(&[], core, doc, kind, 1, 10)
+        let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], doc, kind, 1, 10)
             .unwrap_or_else(|| panic!("{kind} must hover away from a definition"));
         assert!(got.to_lowercase().contains("route type"), "{kind}: {got:?}");
     }

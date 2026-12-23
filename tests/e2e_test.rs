@@ -776,3 +776,61 @@ fn selection_range_grows_outward_over_stdio() {
     );
     child.kill().ok();
 }
+
+/// Tens of thousands of nested braces must not end the server: VS Code
+/// asks for the outline of a file as soon as it opens.
+#[test]
+fn deeply_nested_braces_do_not_overflow_the_stack() {
+    let dir = common::Scratch::numbered_dir("oslsp-deep");
+    let cfg = dir.join("deep.cfg");
+    let uri = format!("file://{}", cfg.display());
+    let mut child = Server::new(
+        Command::new(env!("CARGO_BIN_EXE_opensips-lsp"))
+            .env("OPENSIPS_LSP_BIN", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        &dir,
+    );
+    let rx = common::spawn_reader(&mut child);
+    let mut stdin = child.stdin.take().unwrap();
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}),
+    );
+    common::wait_for(&rx, |v| v["id"] == 1, "init");
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+    );
+    // a release build overflowed at these depths
+    for (id, method, levels) in [
+        (2, "textDocument/documentSymbol", 30_000),
+        (3, "textDocument/selectionRange", 100_000),
+    ] {
+        let text = format!(
+            "route {{\n{}{}}}\n",
+            "if(1){".repeat(levels),
+            "}".repeat(levels)
+        );
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri,"languageId":"opensips-cfg","version":id,"text":text}}}),
+        );
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":{
+            "textDocument":{"uri":uri},
+            "positions":[{"line":1,"character":6 * levels}]}}),
+        );
+        let v = common::wait_for(&rx, |v| v["id"] == id, method);
+        assert!(
+            v["result"].as_array().is_some_and(|a| a.len() == 1),
+            "{method} answers for the one route"
+        );
+    }
+    child.kill().ok();
+}

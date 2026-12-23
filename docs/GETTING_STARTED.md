@@ -56,8 +56,13 @@ Code. It prints what it did; if something is missing (for example the
 1. Open <https://github.com/NormB/opensips-lsp/releases/latest> in a
    browser.
 2. Download two files from the **Assets** list:
-   - `opensips-lsp-…-x86_64-linux-gnu.tar.gz` (or `aarch64` on ARM)
-   - `opensips-lsp-ext-….vsix`
+   - `opensips-lsp-ext-…-linux-x64.vsix`, or the one that ends in
+     your platform: `linux-arm64`, `darwin-x64`, `darwin-arm64`,
+     `win32-x64`, `win32-arm64`. It brings the server along. The one
+     without a platform does not, and needs step 3
+   - `opensips-lsp-…-x86_64-linux-gnu.tar.gz` (or `aarch64` on ARM),
+     the server on its own: for other editors, and for
+     `opensips-lsp check` in a terminal
 3. Install the server — Linux/macOS in a terminal (Windows: just
    unzip `opensips-lsp-…-windows.zip` anywhere, e.g.
    `%LOCALAPPDATA%\opensips-lsp`):

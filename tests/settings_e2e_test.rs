@@ -83,7 +83,8 @@ fn boot(
     common::write_msg(
         &mut stdin,
         &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-            "capabilities":{}, "initializationOptions": opts}}),
+            "capabilities":{"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}},
+            "initializationOptions": opts}}),
     );
     common::wait_for(&rx, |v| v["id"] == 1, "init");
     common::write_msg(

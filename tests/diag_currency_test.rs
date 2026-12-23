@@ -327,3 +327,92 @@ fn requests_are_answered_while_checks_run() {
     }
     child.kill().ok();
 }
+
+/// The checker reads the file, so its result stands for the text at the
+/// last save. An unsaved edit moves the lines below it: an error moves
+/// with its line, and goes when its own line is edited.
+#[test]
+fn a_checker_error_follows_its_line_through_unsaved_edits() {
+    let (_scratch, dir, _, uri) = setup("shift");
+    let stub = dir.join("line3.sh");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nfor a in \"$@\"; do cfg=\"$a\"; done\necho \"CRITICAL:core:yyerror: parse error in $cfg:3:5-9: planted\" >&2\nexit 255\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut p = std::fs::metadata(&stub).unwrap().permissions();
+    p.set_mode(0o755);
+    std::fs::set_permissions(&stub, p).unwrap();
+    let mut child = Server::new(
+        Command::new(env!("CARGO_BIN_EXE_opensips-lsp"))
+            .env("OPENSIPS_LSP_BIN", stub.display().to_string())
+            .env("OPENSIPS_LSP_ANALYZER_DEBOUNCE_MS", "10")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        &dir,
+    );
+    let rx = common::spawn_reader(&mut child);
+    let mut stdin = child.stdin.take().unwrap();
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}),
+    );
+    common::wait_for(&rx, |v| v["id"] == 1, "init");
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+    );
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+        "textDocument":{"uri":uri,"languageId":"opensips-cfg","version":1,
+            "text":"# a\nroute {\n    bad;\n    exit;\n}\n"}}}),
+    );
+    let lines = |version: i64| -> Vec<i64> {
+        let v = common::wait_for(
+            &rx,
+            |v| {
+                v["method"] == "textDocument/publishDiagnostics"
+                    && v["params"]["version"] == version
+            },
+            "publish",
+        );
+        v["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["range"]["start"]["line"].as_i64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines(1), vec![2], "as the checker reported it");
+    for (version, text, want) in [
+        (
+            2,
+            "# a\n# b\n# c\nroute {\n    bad;\n    exit;\n}\n",
+            vec![4],
+        ),
+        // below it
+        (
+            3,
+            "# a\n# b\n# c\nroute {\n    bad;\n    exit;\n}\n#\n",
+            vec![4],
+        ),
+        // a line above it goes
+        (4, "# a\n# c\nroute {\n    bad;\n    exit;\n}\n#\n", vec![3]),
+        // its own line
+        (5, "# a\n# c\nroute {\n    good;\n    exit;\n}\n#\n", vec![]),
+    ] {
+        common::write_msg(
+            &mut stdin,
+            &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+            "textDocument":{"uri":uri,"version":version},
+            "contentChanges":[{"text":text}]}}),
+        );
+        assert_eq!(lines(version), want, "after edit {version}");
+    }
+    child.kill().ok();
+}

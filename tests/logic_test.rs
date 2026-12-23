@@ -260,24 +260,26 @@ fn dollar_prefix_offers_pseudo_variables_only() {
 #[test]
 fn hover_covers_core_items() {
     use opensips_lsp::logic;
-    let h = logic::hover_markdown_with_core(&catalog(), &core(), DOC, "cache_store").unwrap();
+    let h =
+        logic::hover_markdown_with_core(&catalog(), &core(), &loaded(DOC), "cache_store").unwrap();
     assert!(
         h.contains("cache_store(storage_id"),
         "core function hover shows the core signature: {h:?}"
     );
-    let h = logic::hover_markdown_with_core(&catalog(), &core(), DOC, "ru").unwrap();
+    let h = logic::hover_markdown_with_core(&catalog(), &core(), &loaded(DOC), "ru").unwrap();
     assert!(
         h.contains("Request URI"),
         "hover on ru finds the core pvar $ru and shows its detail: {h:?}"
     );
     let h =
-        logic::hover_markdown_with_core(&catalog(), &core(), DOC, "advertised_address").unwrap();
+        logic::hover_markdown_with_core(&catalog(), &core(), &loaded(DOC), "advertised_address")
+            .unwrap();
     assert!(
         h.contains("Via"),
         "core param hover shows the core doc text: {h:?}"
     );
     // module symbols still win where they exist
-    let h = logic::hover_markdown_with_core(&catalog(), &core(), DOC, "t_relay").unwrap();
+    let h = logic::hover_markdown_with_core(&catalog(), &core(), &loaded(DOC), "t_relay").unwrap();
     assert!(
         h.contains("module tm"),
         "a module function hover comes from the module catalog, not core: {h:?}"
@@ -412,11 +414,17 @@ fn signature_at_finds_active_parameter() {
     let core = CoreDocs::default();
     let doc = "loadmodule \"tm.so\"\nroute {\n}\n";
     // first argument
-    let s = logic::signature_at(&sig_catalog(), &core, doc, "    t_relay(").expect("sig");
+    let s = logic::signature_at(&sig_catalog(), &core, &loaded(doc), "    t_relay(").expect("sig");
     assert_eq!(s.0, "t_relay([flags], [next_hop])");
     assert_eq!(s.2, 0);
     // second argument (comma inside a string must not count)
-    let s = logic::signature_at(&sig_catalog(), &core, doc, r#"    t_relay("a,b", "#).expect("sig");
+    let s = logic::signature_at(
+        &sig_catalog(),
+        &core,
+        &loaded(doc),
+        r#"    t_relay("a,b", "#,
+    )
+    .expect("sig");
     assert_eq!(s.2, 1);
     // nested call: innermost unclosed wins
     let core_with_fn = CoreDocs {
@@ -428,14 +436,19 @@ fn signature_at_finds_active_parameter() {
         }],
         ..Default::default()
     };
-    let s =
-        logic::signature_at(&sig_catalog(), &core_with_fn, doc, "    t_relay(xlog(").expect("sig");
+    let s = logic::signature_at(
+        &sig_catalog(),
+        &core_with_fn,
+        &loaded(doc),
+        "    t_relay(xlog(",
+    )
+    .expect("sig");
     assert_eq!(s.0, "xlog([level], format)");
     // a CLOSED nested call pops back to the outer one
     let s = logic::signature_at(
         &sig_catalog(),
         &core_with_fn,
-        doc,
+        &loaded(doc),
         "    t_relay(xlog(\"x\"), ",
     )
     .expect("sig");
@@ -443,12 +456,12 @@ fn signature_at_finds_active_parameter() {
     assert_eq!(s.2, 1);
     // unknown function → none
     assert!(
-        logic::signature_at(&sig_catalog(), &core, doc, "    nope(").is_none(),
+        logic::signature_at(&sig_catalog(), &core, &loaded(doc), "    nope(").is_none(),
         "nope is in neither the module catalog nor core, so it has no signature"
     );
     // adversarial: never panic
     for p in ["", "(", ")))((", "\"", "t_relay(\"\\", "#t_relay(", "\0("] {
-        let _ = logic::signature_at(&sig_catalog(), &core, doc, p);
+        let _ = logic::signature_at(&sig_catalog(), &core, &loaded(doc), p);
     }
 }
 
@@ -458,12 +471,15 @@ fn signature_at_reads_single_quoted_strings_as_the_lexer_does() {
     // no escapes, so a backslash inside it is just a character
     let core = CoreDocs::default();
     let doc = "loadmodule \"tm.so\"\nroute {\n}\n";
-    let s = logic::signature_at(&sig_catalog(), &core, doc, "    t_relay('a,b', ").expect("sig");
+    let s = logic::signature_at(&sig_catalog(), &core, &loaded(doc), "    t_relay('a,b', ")
+        .expect("sig");
     assert_eq!(s.2, 1, "the comma inside '' is not a separator");
-    let s = logic::signature_at(&sig_catalog(), &core, doc, r"    t_relay('\', ").expect("sig");
+    let s = logic::signature_at(&sig_catalog(), &core, &loaded(doc), r"    t_relay('\', ")
+        .expect("sig");
     assert_eq!(s.2, 1, "'\\' is a closed string holding a backslash");
     // a double quote inside single quotes does not open a string
-    let s = logic::signature_at(&sig_catalog(), &core, doc, "    t_relay('\"', ").expect("sig");
+    let s = logic::signature_at(&sig_catalog(), &core, &loaded(doc), "    t_relay('\"', ")
+        .expect("sig");
     assert_eq!(s.2, 1);
     // signature help and the enumerated offers walk the line the same way
     let site = opensips_lsp::logic::call_site("    xlog('a,b', 'x").expect("in a call");
@@ -1914,5 +1930,188 @@ fn a_missing_file_past_the_bound_is_not_a_file_left_out() {
     assert!(
         !truncated,
         "c499.cfg does not exist, so nothing was left out"
+    );
+}
+
+/// `opensips -C` 4.0.2 on a root and an include that both define
+/// `route[shared]`: "ERROR:core:get_script_route_idx: Script route
+/// <shared> is redefined". Each file shows its own copy; within one
+/// file the first definition stays unflagged.
+#[test]
+fn a_route_defined_in_two_files_is_flagged_in_both() {
+    let root = "include_file \"inc.cfg\"\nroute[shared] { exit; }\nfailure_route[own] { exit; }\n\
+                route[twice] { exit; }\nroute[twice] { exit; }\n";
+    let inc = "route[shared] { exit; }\nroute[own] { exit; }\n";
+    let files = vec![
+        (PathBuf::from("/x/opensips.cfg"), root.to_string()),
+        (PathBuf::from("/x/inc.cfg"), inc.to_string()),
+    ];
+    let lines = |path: &str, text: &str| -> Vec<(u32, String)> {
+        logic::analyzer_diagnostics_in_closure(&files, Path::new(path), text)
+            .into_iter()
+            .map(|d| (d.line, d.message))
+            .collect()
+    };
+    let dup = |n: &str| format!("route '{n}' is defined more than once");
+    assert_eq!(
+        lines("/x/opensips.cfg", root),
+        vec![(1, dup("shared")), (4, dup("twice"))]
+    );
+    assert_eq!(lines("/x/inc.cfg", inc), vec![(0, dup("shared"))]);
+}
+
+/// `tm` looks the name of `t_on_failure` up among the failure routes
+/// (`modules/tm/tm.c`, `fixup_froute`), so that is where it is defined.
+#[test]
+fn a_definition_is_looked_up_in_the_table_its_name_lives_in() {
+    let doc = "route[fwd] { exit; }\nfailure_route[fwd] { exit; }\n\
+               route { t_on_failure(\"fwd\"); route(fwd); }\n";
+    let line = |l: u32, c: u32| logic::definition_of(doc, l, c).map(|d| d.line);
+    assert_eq!(line(2, 23), Some(1), "the armed name");
+    assert_eq!(line(1, 15), Some(1), "the name of the failure route");
+    assert_eq!(line(2, 36), Some(0), "the called name");
+    let doc = "route[fwd] { exit; }\nroute { t_on_failure(\"fwd\"); }\n";
+    assert!(
+        logic::definition_of(doc, 1, 23).is_none(),
+        "route[fwd] is not a failure route"
+    );
+}
+
+/// The checker runs in the checked file's directory and names an
+/// include as it was written, so that is where a relative name starts.
+#[test]
+fn a_relative_checker_path_starts_at_the_checked_file() {
+    let text = "log_level=2\ninclude_file \"inc/r.cfg\"\nroute { exit; }\n";
+    let at = |file: &str| {
+        logic::attribute_foreign_diag(Path::new("/x/opensips.cfg"), text, file, 0, "m").line
+    };
+    assert_eq!(at("inc/r.cfg"), 1);
+    assert_eq!(at("/x/inc/r.cfg"), 1);
+    assert_eq!(at("other/r.cfg"), 0, "no directive names it");
+}
+
+/// The READMEs write optional parameters as `f(a[, b[, c]])`: the
+/// bracket stands before the comma, and is not nesting.
+#[test]
+fn optional_parameters_are_parameters_of_their_own() {
+    for (sig, want) in [
+        (
+            "lookup(domain [, flags [, aor]])",
+            vec!["domain", "flags", "aor"],
+        ),
+        ("append_hf(txt[, hdr_anchor])", vec!["txt", "hdr_anchor"]),
+        (
+            "t_relay([flags],[outbound_proxy])",
+            vec!["[flags]", "[outbound_proxy]"],
+        ),
+        (
+            "add_isup_part([isup_msg_type][,extra_headers])",
+            vec!["[isup_msg_type]", "extra_headers"],
+        ),
+        (
+            "cache_remove_chunk([collection,] glob)",
+            vec!["collection", "glob"],
+        ),
+        (
+            "mid_registrar_lookup(domain[, [flags][, [aor]]])",
+            vec!["domain", "[flags]", "[aor]"],
+        ),
+        (
+            "f(a, $json(x[0], y), [\"p,q\"])",
+            vec!["a", "$json(x[0], y)", "[\"p,q\"]"],
+        ),
+    ] {
+        assert_eq!(logic::split_params(sig), want, "{sig}");
+    }
+    let catalog = vec![ModuleDoc {
+        name: "registrar".into(),
+        params: vec![],
+        functions: vec![Item {
+            name: "lookup".into(),
+            detail: "lookup(domain [, flags [, aor]])".into(),
+            ..Default::default()
+        }],
+    }];
+    let doc = "loadmodule \"registrar.so\"\nroute { lookup(\"location\", \"m\", \"$tu\"); }\n";
+    let labels: Vec<String> =
+        logic::parameter_hints(&catalog, &CoreDocs::default(), &loaded(doc), doc)
+            .into_iter()
+            .map(|h| h.label)
+            .collect();
+    assert_eq!(labels, vec!["domain:", "flags:", "aor:"]);
+
+    // a blank argument is a parameter left out (`cfg.y:2268-2291`)
+    let doc = "loadmodule \"registrar.so\"\nroute { lookup(\"location\", , \"$tu\"); }\n";
+    let labels: Vec<String> =
+        logic::parameter_hints(&catalog, &CoreDocs::default(), &loaded(doc), doc)
+            .into_iter()
+            .map(|h| h.label)
+            .collect();
+    assert_eq!(labels, vec!["domain:", "aor:"]);
+}
+
+/// `xlog([log_level, ]format_string)`: a call with one argument leaves
+/// the level out (OpenSIPS 4.0.2 `cfg.y:2648` and `cfg.y:2652`).
+#[test]
+fn a_leading_optional_parameter_is_the_one_left_out() {
+    let core = &opensips_lsp::catalog::builtin_core().core;
+    let labels = |call: &str| -> Vec<String> {
+        logic::parameter_hints(&[], core, &[], &format!("route {{ {call}; }}\n"))
+            .into_iter()
+            .map(|h| h.label)
+            .collect()
+    };
+    assert_eq!(labels("xlog(\"$ru\")"), vec!["format_string:"]);
+    assert_eq!(
+        labels("xlog(\"L_INFO\", \"$ru\")"),
+        vec!["log_level:", "format_string:"]
+    );
+    assert!(
+        labels("route(HELPER)").is_empty(),
+        "a route name needs no label"
+    );
+}
+
+/// The names of the modules `doc` loads.
+fn loaded(doc: &str) -> Vec<String> {
+    logic::loaded_modules_multi(&[(std::path::PathBuf::new(), doc.to_string())])
+}
+
+/// A `"` is a trigger character, so a string that names nothing known
+/// must complete to nothing instead of to every function and keyword.
+#[test]
+fn a_string_completes_only_what_it_can_name() {
+    let doc = "loadmodule \"cachedb_nats.so\"\nroute[r] { exit; }\nfailure_route[f] { exit; }\n\
+               branch_route[b] { exit; }\nroute {\n}\n";
+    let labels = |prefix: &str| -> Vec<String> {
+        logic::completions(&catalog(), doc, prefix)
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
+    };
+    for prefix in [
+        "    append_hf(\"",
+        "    append_hf('X-A: ",
+        "    if ($rm == \"IN",
+        // the quote just typed closes the string
+        "    append_hf(\"x\"",
+    ] {
+        assert!(
+            labels(prefix).is_empty(),
+            "{prefix:?} offered {:?}",
+            labels(prefix)
+        );
+    }
+    // the strings that do name something
+    assert_eq!(labels("    t_on_failure(\""), vec!["f"]);
+    assert_eq!(labels("    t_on_branch('"), vec!["b"]);
+    assert_eq!(labels("    async(f(\"x\"), \""), vec!["r"]);
+    // `route()` reaches the request routes only
+    assert_eq!(labels("    route(\""), vec!["r"]);
+    assert_eq!(labels("    route("), vec!["r"]);
+    // and code after a string is code
+    assert!(
+        labels("    append_hf(\"x\"); ").contains(&"exit".to_string()),
+        "a new statement offers the keywords"
     );
 }

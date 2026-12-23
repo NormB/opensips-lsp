@@ -21,18 +21,13 @@ fn disk_loader(p: &Path) -> Option<String> {
 /// which — otherwise a configuration is green in one and red in the
 /// other.  The server scans the workspace folders; here the workspace
 /// is the directory holding the files that were named, so passing a
-/// fragment alone still finds the root sitting beside it.
-fn graph_for(files: &[String]) -> IncludeGraph {
+/// fragment alone still finds the root sitting beside it.  `files` are
+/// absolute: a relative name has no directory above it to look in.
+fn graph_for(files: &[PathBuf]) -> IncludeGraph {
     let mut roots: Vec<PathBuf> = Vec::new();
-    for f in files {
-        let p = Path::new(f);
-        let dir = p
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .map(|d| d.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
-        if !roots.contains(&dir) {
-            roots.push(dir);
+    for dir in files.iter().filter_map(|f| f.parent()) {
+        if !roots.iter().any(|r| r == dir) {
+            roots.push(dir.to_path_buf());
         }
     }
     let (mut configs, _) = logic::scan_configs(&roots, logic::MAX_CONFIG_FILES);
@@ -87,9 +82,28 @@ pub fn run_check(args: &[String]) -> i32 {
         eprintln!("usage: opensips-lsp check [--strict] [--bin <opensips>] <file>...");
         return 2;
     }
-    let bin = logic::resolve_bin(bin_flag.as_deref(), std::env::var("OPENSIPS_LSP_BIN").ok());
+    // No binary named: the analyzer alone. The checker runs in the
+    // config's directory, so a relative path is resolved from here; a
+    // bare name is left for the `PATH` lookup.
+    let bin = bin_flag
+        .or_else(|| std::env::var("OPENSIPS_LSP_BIN").ok())
+        .filter(|b| !b.is_empty())
+        .map(PathBuf::from)
+        .map(|b| match std::path::absolute(&b) {
+            Ok(abs) if b.components().count() > 1 => abs,
+            _ => b,
+        });
 
-    let graph = graph_for(&files);
+    // Every spelling of one file is one path, folded as the include
+    // graph folds it. The names in the output stay as they were given.
+    let paths: Vec<PathBuf> = files
+        .iter()
+        .map(|f| {
+            let abs = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
+            logic::lexically_normal(&abs)
+        })
+        .collect();
+    let graph = graph_for(&paths);
 
     // The editor checks `modparam` against a catalogue; a CI job and a
     // git hook running `check` were not, so the same configuration was
@@ -148,8 +162,7 @@ pub fn run_check(args: &[String]) -> i32 {
 
     let mut errors = 0usize;
     let mut warnings = 0usize;
-    for f in &files {
-        let path = Path::new(f);
+    for (f, path) in files.iter().zip(&paths) {
         // the editor's and the include graph's reader, so the three
         // agree about what a file says
         let Some(text) = disk_loader(path) else {
@@ -206,14 +219,12 @@ pub fn run_check(args: &[String]) -> i32 {
         }
         // the real parser, when configured
         if let Some(bin) = &bin {
-            // the checker runs in the config's directory, so it gets a
-            // path that is valid from there: a relative one is not
-            let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            // the checker runs in the config's directory
             let out = Command::new(bin)
                 .arg("-C")
                 .arg("-f")
-                .arg(&abs)
-                .current_dir(abs.parent().unwrap_or(Path::new("/")))
+                .arg(path)
+                .current_dir(path.parent().unwrap_or(Path::new("/")))
                 .output();
             match out {
                 Ok(out) => {
@@ -236,7 +247,7 @@ pub fn run_check(args: &[String]) -> i32 {
                     }
                 }
                 Err(e) => {
-                    eprintln!("{f}: cannot run '{bin} -C': {e}");
+                    eprintln!("{f}: cannot run '{} -C': {e}", bin.display());
                     return 2;
                 }
             }

@@ -12,11 +12,14 @@ Two complementary layers:
   reports. Failed or timed-out checks clear stale squiggles instead
   of leaving them pinned; results are versioned against the buffer
   they were computed for; runs are serialized, time-bounded, and
-  output-capped. Automatically off in untrusted workspaces (checking
+  output-capped. The parser reads the file on disk, so between saves
+  an error moves with its line, and goes when that line is edited.
+  Automatically off in untrusted workspaces (checking
   a config loads its modules, which executes code).
 - **Analyzer warnings** — fast, between saves, as you type
   (debounced): `route(name)` calls whose target is defined nowhere in
-  the file or its includes, duplicate route definitions, and `#!`
+  the file or its includes, duplicate route definitions (when two
+  files of one configuration define a route, in both files), and `#!`
   lines that spell a Kamailio preprocessor directive — OpenSIPS has
   none, so `#!ifdef` guards nothing and `#!define` binds nothing.
   Source `opensips-lsp`, severity warning; toggle with
@@ -33,24 +36,28 @@ source tree (result cached per tree):
 | `modparam("` | module names |
 | `modparam("tm", "` | tm's parameters, each with its type |
 | letters in a route | exported functions of **loaded** modules, core functions, core parameters, route names, keywords |
-| `route(` | route names (this file and its includes) |
+| `route(` | the names of the `route[...]` blocks (this file and its includes); `route()` reaches no other kind |
 | `include_file "` or `import_file "` | the directories and the `.cfg`, `.inc` and `.m4` files in the directory the path names so far, relative to the including file; typing `/` opens the next directory. Hidden names are left out |
 | `$` | pseudo-variables, each linked to its documentation (the typed `$word` is replaced, never doubled) |
 | `socket=udp:1.2.3.4:5060 ` | the twelve modifiers a socket line takes — `use_workers n`, `reuse_port`, `anycast`, `as ip[:port]`, `tag ID` and the rest. Membership comes from the grammar's own `socket_def_param` production, so it is what your release accepts; each links to the manual's `socket` section |
 | `xlog(` | the log levels, quoted — `"L_INFO"`, because the grammar wants a string there. Type `xlog("` and they come unquoted instead. The set is read from the `switch` in the tree's `route.c`, so it is the set *your* release accepts |
+| `t_on_failure("`, `t_on_reply("` or `t_on_branch("` | the names of the routes of that kind |
 
 Single quotes work wherever double quotes do (`loadmodule 'tm`,
 `modparam('tm', '`, `route('`): the lexer makes a string of either.
-Inside a comment nothing is offered — nothing typed there is code.
+Inside a comment nothing is offered — nothing typed there is code. A
+string that is none of the ones above offers nothing either, on every
+line it spans.
 
 Duplicate labels are collapsed, keeping the most informative item.
 Modules loaded and routes defined in `include_file`/`import_file`
-files count — the closure is followed (open editor buffers preferred
-over disk).
+files count, here and in hovers, signature help and inlay hints — the
+closure is followed (open editor buffers preferred over disk).
 
 Function completions insert **snippets** — the cursor lands between
 the parentheses (`t_relay(│)`) — disable with
-`opensipsLsp.completion.snippets`.
+`opensipsLsp.completion.snippets`. An editor that does not declare
+`snippetSupport` gets the plain names.
 
 #### Turning the popups off
 
@@ -65,7 +72,10 @@ behind it is `opensipsLsp.assistance`.
 
 Type `(` or `,` inside a call and the function's signature pops up
 with the active parameter highlighted — module exports first, then
-core functions. Commas inside strings don't advance the parameter.
+core functions. Commas inside strings don't advance the parameter. An
+optional parameter is one of its own, however the documentation
+nests the brackets: `save(domain[, flags[, aor[, ownership_tag]]])`
+has four.
 
 #### Hover, go to definition, document symbols
 
@@ -94,8 +104,9 @@ every `loadmodule`, every `modparam` (its module shown beside it) and
 every top-level parameter assignment. The blocks inside a route —
 `if`, `else`, `switch`, `while` — nest under it, named by their
 condition, so the outline and the breadcrumbs know which block you
-are in. Selecting an entry highlights the route's name, not just the
-keyword.
+are in. The outline shows 50 levels of blocks; the configurations
+OpenSIPS 4.0.2 ships use 6. Selecting an entry highlights the route's
+name, not just the keyword.
 
 #### References, rename, highlights
 
@@ -144,11 +155,15 @@ name the module's own documentation gives them, so
 `t_relay("udp", 1)` reads as `t_relay(flags: "udp", outbound_proxy: 1)`
 without the document changing.
 
-Only calls the catalogue knows are hinted. That is what keeps `if`,
-`while` and `route` out of it without special-casing them: they are
-not documented functions. A call carrying more arguments than the
-signature documents is hinted as far as the signature goes and no
-further — guessing past the end would be inventing names.
+Only calls the catalogue knows are hinted, which keeps `if` and
+`while` out of it: they are not documented functions. `route(NAME)` is
+left out because its argument already is a name. A call carrying more
+arguments than the signature documents is hinted as far as the
+signature goes and no further — guessing past the end would be
+inventing names. Where the first parameter is the optional one, as in
+`xlog([log_level, ]format_string)`, a call with one argument is
+labelled `format_string`. A blank argument, as in `f(a, , b)`, takes its
+parameter's place and gets no label.
 
 Signatures are written for humans (`[flags]`, `[outbound_proxy]`), so
 the bracket markers, defaults and leading types are stripped down to
@@ -209,22 +224,33 @@ accepting would change what the config does:
   braces — there is nothing to lift, or lifting it would unbalance
   the file;
 - unbalanced braces inside the selection, for the same reason;
+- a selection that starts or ends inside a string or a comment, or
+  that stops before the `;` or `}` of its last statement;
+- the body of an `if`, `else`, `while` or `for` written without
+  braces, or an `if` whose `else` stays behind: the call would take
+  the place of a different set of statements;
+- a `break`, `case` or `default` whose loop or `switch` is not in the
+  selection. A whole loop or `switch` can be lifted with its own;
+- a route whose closing brace shares its line with more code or with
+  the start of a block comment: the new block would land inside it;
 - **a `return` in the selection.** `return` leaves the route it is
   written in. Moved into a new route it returns to the *caller*, so
   the statements after the extracted call would start running when
   they did not before. That is a behaviour change no editor should
   make silently, so the action is simply not offered.
 
-Braces and `return` are judged in code position, so a `return` inside
-a string or a comment does not block anything.
+All of this is judged in code position, so a `return` inside a string
+or a comment does not block anything. The new block has the line
+endings of the document.
 
 **Remove duplicate `loadmodule` lines.** A second `loadmodule` for the
 same module is not untidiness — the real parser rejects it outright,
 positioned on the second line. The action removes every occurrence
-after the first and **does not reorder anything**: load order decides
-module initialisation order and a `modparam` must follow its own
-`loadmodule`, so sorting is not a transformation that can be applied
-blind.
+after the first — the whole line when nothing else is on it, only the
+statement when something is — and **does not reorder anything**: load
+order decides module initialisation order and a `modparam` must follow
+its own `loadmodule`, so sorting is not a transformation that can be
+applied blind.
 
 #### Catalog-pinned validation
 
@@ -238,6 +264,8 @@ modules stay silent.
 `include_file`/`import_file` paths are document links: **Ctrl+Click**
 opens the included file (relative paths resolve against the including
 file's directory; links are produced even for not-yet-created files).
+OpenSIPS looks in its working directory first
+([Notes](#notes) has the consequence).
 
 #### Renaming an included file
 
@@ -335,6 +363,11 @@ showing, and leaving them up until it is next touched makes the fix
 look like it did not work. A deeper change than one level corrects
 itself on save, through the watched-files path.
 
+**An edit to a fragment reaches the files that include it.** Adding,
+renaming or removing a route in an open fragment, saved or not,
+republishes every open file of the same configuration, so a warning
+that the edit fixes goes away there too.
+
 The closure itself is bounded too: it follows includes 19 levels below
 the root, as deep as OpenSIPS reads them (`CFG_MAX_INCLUDE_DEPTH` in
 `cfg_pp.h` is 20 and counts the root), and reads at most 500 files, the
@@ -421,10 +454,14 @@ literal or a comment body, and never emits an edit for a line that is
 already correct — so folding, selection and cursor position survive.
 Braces inside strings and comments do not move the indent depth.
 
-Three things it will not touch:
+Four things it will not touch:
 
+- **Blanks at the end of a line inside a string or block comment that
+  goes on** — in a string they are part of the value (`cfg.lex:735`
+  keeps every byte).
 - **Continuation lines of a multi-line string or block comment** —
-  their leading whitespace is content, not layout.
+  their leading whitespace is content, not layout. Code after the
+  closing quote or `*/` still counts for the lines below.
 - **`#!` lines** — OpenSIPS has no preprocessor (its `cfg.lex` has
   `COM_LINE #` and no preprocessor token), so these are comments and
   their column is the author's. The analyzer warns separately when one
@@ -474,9 +511,13 @@ its own it would flag every route its parent defines as undefined and
 every construct it continues as a syntax error. Roots are the files
 nothing else includes, and their closures already cover the fragments,
 so nothing is lost by leaving fragments out — and a great deal of
-noise is avoided. The sweep is bounded at 500 configs and says so in
-the log when it stops early; a truncated sweep that looks complete
-would be worse than one that admits it.
+noise is avoided. A root counts when its name is one the extension
+claims as an OpenSIPS configuration (`opensips.cfg`, `opensips*.cfg`,
+`*.opensips.cfg`) or when it is open in the editor. Any other `.cfg`
+in the workspace may be another program's, and is not reported. The
+sweep is bounded at 500 configs and says so in the log when it stops
+early; a truncated sweep that looks complete would be worse than one
+that admits it.
 
 **Pushing stops when the client pulls.** The two are separate channels
 and a client that does both shows every problem twice, so the server
@@ -498,8 +539,10 @@ The server registers for `workspace/didChangeWatchedFiles` on the
 configs (`**/*.{cfg,inc,m4}`, the extensions the workspace sweep reads,
 built from the same list) and on the tree, and reacts to each:
 
-- **An include changed** — every open document whose include closure
-  contains that file is re-checked and republished.
+- **An include changed, appeared or was deleted** — every open
+  document whose include closure contains or names that file is
+  re-checked and republished. So is an open fragment whose root was
+  deleted: it is a program of its own from then on.
 - **The tree changed** — the catalogue is re-harvested. The cache
   fingerprint is content-aware, so a changed file misses the cache by
   construction rather than by special casing.
@@ -565,8 +608,10 @@ compiled.
 #### CLI check mode
 
 `opensips-lsp check [--strict] [--bin <opensips>] <file>...` runs the
-same analyzer (plus the real `-C` when a binary is given) for CI
-pipelines and git hooks. Exit codes: 0 clean, 1 findings, 2 usage.
+same analyzer (plus the real `-C` when `--bin` or `OPENSIPS_LSP_BIN`
+gives a binary) for CI pipelines and git hooks. A relative path to the
+binary starts in the directory the command runs in; a name without a
+slash is looked up on `PATH`. Exit codes: 0 clean, 1 findings, 2 usage.
 
 #### Folding
 
@@ -599,7 +644,7 @@ clients that can't pass options.
 
 | VS Code setting | Init option | Environment | Default | Effect |
 |---|---|---|---|---|
-| `opensipsLsp.enable` | — | — | `true` | Master switch for the extension. |
+| `opensipsLsp.enable` | — | — | `true` | Runs the server. Turning it off stops the server at once; turning it on starts it. |
 | `opensipsLsp.serverPath` | — | — | `opensips-lsp` | Server binary; the default uses the copy bundled in platform builds, then PATH. |
 | `opensipsLsp.opensipsPath` | `opensipsPath` | `OPENSIPS_LSP_BIN` | `opensips` | Binary for `-C` diagnostics; empty disables them. |
 | `opensipsLsp.opensipsSrc` | `opensipsSrc` | `OPENSIPS_LSP_SRC` | *(unset)* | Source tree for completion/hover docs. |
@@ -651,6 +696,12 @@ clients that can't pass options.
   note that at runtime OpenSIPS tries the process working directory
   FIRST and only then the including file's directory — a same-named
   file in the daemon's CWD can differ from what the editor analyzed.
+  A path written relative to the root's directory inside a file of a
+  subdirectory (`include_file "inc/b.cfg"` in `inc/a.cfg`) is found by
+  `opensips -C`, which the server runs in the root's directory
+  (`cfg_pp.c:216`), but the editor looks for `inc/inc/b.cfg`: the
+  routes of that file read as undefined. Write the path relative to
+  the including file, or absolute.
   `OPENSIPS_LSP_ANALYZER_DEBOUNCE_MS` tunes the analyzer debounce
   (default 300).
 - The analyzer's undefined-route warnings are ADDITIVE to

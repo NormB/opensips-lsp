@@ -159,7 +159,7 @@ fn hovering_a_modifier_on_a_socket_line_answers() {
     let core = &opensips_lsp::catalog::builtin_core().core;
     let text = "socket=udp:192.0.2.1:5060 use_workers 4\nsocket=tcp:192.0.2.1:5060 reuse_port\n";
     for (w, line, col) in [("use_workers", 0u32, 25u32), ("reuse_port", 1, 25)] {
-        let got = opensips_lsp::logic::hover_markdown_at(&[], core, text, w, line, col)
+        let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], text, w, line, col)
             .unwrap_or_else(|| panic!("{w} must hover on a socket line"));
         assert!(got.contains(w), "must name it: {got:?}");
         assert!(
@@ -174,7 +174,7 @@ fn hovering_a_modifier_on_a_socket_line_answers() {
 fn a_modifier_word_elsewhere_does_not_hover_as_one() {
     let core = &opensips_lsp::catalog::builtin_core().core;
     let text = "route {\n    $var(tag) = 1;\n}\n";
-    let got = opensips_lsp::logic::hover_markdown_at(&[], core, text, "tag", 1, 9);
+    let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], text, "tag", 1, 9);
     assert!(
         got.as_deref()
             .is_none_or(|h| !h.contains("socket modifier")),
@@ -256,7 +256,7 @@ fn alternatives_within_one_group_are_a_choice_not_a_sequence() {
 fn the_older_spelling_of_the_statement_works_too() {
     let core = &opensips_lsp::catalog::builtin_core().core;
     let text = "listen=udp:192.0.2.1:5060 use_workers 4\n";
-    let got = opensips_lsp::logic::hover_markdown_at(&[], core, text, "use_workers", 0, 26)
+    let got = opensips_lsp::logic::hover_markdown_at(&[], core, &[], text, "use_workers", 0, 26)
         .expect("a modifier on a `listen` line must hover");
     assert!(got.contains("use_workers"), "{got:?}");
 

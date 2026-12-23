@@ -222,16 +222,16 @@ fn a_pushing_client_still_gets_pushed_diagnostics() {
 #[test]
 fn only_root_configs_are_reported_never_the_fragments_they_include() {
     let (_scratch, mut child, rx, mut stdin, base) = boot("workspace", true);
-    // main.cfg defines HELPER and includes the fragment that calls it;
-    // the fragment on its own would look broken
+    // opensips.cfg defines HELPER and includes the fragment that calls
+    // it; the fragment on its own would look broken
     std::fs::write(
-        base.join("frag.cfg"),
+        base.join("opensips-frag.cfg"),
         "route[CALLER] {\n    route(HELPER);\n}\n",
     )
     .unwrap();
     std::fs::write(
-        base.join("main.cfg"),
-        "include_file \"frag.cfg\"\nroute[HELPER] {\n    exit;\n}\nroute {\n    route(GHOST);\n}\n",
+        base.join("opensips.cfg"),
+        "include_file \"opensips-frag.cfg\"\nroute[HELPER] {\n    exit;\n}\nroute {\n    route(GHOST);\n}\n",
     )
     .unwrap();
 
@@ -248,17 +248,17 @@ fn only_root_configs_are_reported_never_the_fragments_they_include() {
         .collect();
 
     assert!(
-        reported.iter().any(|u| u.ends_with("main.cfg")),
+        reported.iter().any(|u| u.ends_with("opensips.cfg")),
         "the root must be reported: {reported:?}"
     );
     assert!(
-        !reported.iter().any(|u| u.ends_with("frag.cfg")),
+        !reported.iter().any(|u| u.ends_with("opensips-frag.cfg")),
         "an included fragment is not a program and must not be reported: {reported:?}"
     );
     // and the root's own real problem is there
     let main = items
         .iter()
-        .find(|i| i["uri"].as_str().unwrap_or("").ends_with("main.cfg"))
+        .find(|i| i["uri"].as_str().unwrap_or("").ends_with("opensips.cfg"))
         .unwrap();
     let msgs: Vec<&str> = main["items"]
         .as_array()
@@ -291,13 +291,13 @@ fn the_sweep_agrees_with_the_include_graph() {
     )
     .unwrap();
     std::fs::write(
-        base.join("main.cfg"),
+        base.join("opensips.cfg"),
         "include_file \"sub/../frag.inc\"\nroute[HELPER] {\n    exit;\n}\n",
     )
     .unwrap();
     // latin-1 `é` in a comment: a root all the same
     std::fs::write(
-        base.join("latin1.cfg"),
+        base.join("opensips-latin1.cfg"),
         b"# caf\xe9\nroute {\n    route(GHOST);\n}\n",
     )
     .unwrap();
@@ -316,14 +316,98 @@ fn the_sweep_agrees_with_the_include_graph() {
         })
         .collect();
     reported.sort();
-    assert_eq!(reported, vec!["latin1.cfg", "main.cfg"]);
+    assert_eq!(reported, vec!["opensips-latin1.cfg", "opensips.cfg"]);
     let latin = items
         .iter()
-        .find(|i| i["uri"].as_str().unwrap_or("").ends_with("latin1.cfg"))
+        .find(|i| {
+            i["uri"]
+                .as_str()
+                .unwrap_or("")
+                .ends_with("opensips-latin1.cfg")
+        })
         .unwrap();
     assert!(
         latin["items"].to_string().contains("GHOST"),
         "the latin-1 root is analysed: {latin}"
     );
+    let _ = child.kill();
+}
+
+/// The sweep reports the files the extension claims by name, and the
+/// ones the editor has open: any other `.cfg` in the workspace may be
+/// another program's.
+#[test]
+fn the_sweep_leaves_other_programs_files_alone() {
+    let (_scratch, mut child, rx, mut stdin, base) = boot("others", true);
+    let text = "#!ifdef WITH_TLS\nroute {\n    route(GHOST);\n}\n";
+    for name in [
+        "opensips.cfg",
+        "opensips-tls.cfg",
+        "edge.opensips.cfg",
+        "kamailio.cfg",
+        "opensips_residential.m4",
+        "proxy.cfg",
+    ] {
+        std::fs::write(base.join(name), text).unwrap();
+    }
+    open(
+        &mut stdin,
+        &format!("file://{}", base.join("proxy.cfg").display()),
+        text,
+    );
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":5,"method":"workspace/diagnostic","params":{
+            "previousResultIds":[]}}),
+    );
+    let r = common::wait_for(&rx, |v| v["id"] == 5, "workspace/diagnostic");
+    let mut reported: Vec<&str> = r["result"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|i| i["uri"].as_str().unwrap_or("").rsplit('/').next().unwrap())
+        .collect();
+    reported.sort_unstable();
+    assert_eq!(
+        reported,
+        vec![
+            "edge.opensips.cfg",
+            "opensips-tls.cfg",
+            "opensips.cfg",
+            "proxy.cfg"
+        ]
+    );
+    let _ = child.kill();
+}
+
+/// A setting that changes the diagnostics reaches a pulling client as
+/// an invitation to ask again.
+#[test]
+fn a_live_setting_invites_a_pulling_client_to_ask_again() {
+    let (_scratch, mut child, rx, mut stdin, base) = boot("settings", true);
+    let uri = format!("file://{}", base.join("t.cfg").display());
+    open(&mut stdin, &uri, "route {\n    route(MISSING);\n}\n");
+    // the check of the opened document sends its own refresh
+    let refresh = |stdin: &mut ChildStdin, what: &str| {
+        let r = common::wait_for(&rx, |v| v["method"] == "workspace/diagnostic/refresh", what);
+        common::write_msg(
+            stdin,
+            &serde_json::json!({"jsonrpc":"2.0","id":r["id"],"result":null}),
+        );
+    };
+    refresh(&mut stdin, "the refresh after opening");
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{
+            "settings":{"analyzerDiagnostics":false}}}),
+    );
+    refresh(&mut stdin, "the refresh after the setting changed");
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"textDocument/diagnostic","params":{
+            "textDocument":{"uri":uri}}}),
+    );
+    let r = common::wait_for(&rx, |v| v["id"] == 2, "diagnostic");
+    assert_eq!(r["result"]["items"].as_array().map(Vec::len), Some(0));
     let _ = child.kill();
 }

@@ -10,12 +10,21 @@
 //! not sit next to its `loadmodule`, and an outline parent has to
 //! contain its children.
 //!
+//! Nesting is reported to [`MAX_DEPTH`] levels: the outline and a
+//! selection range are chains the server, its serializer and the client
+//! each walk recursively.
+//!
 //! Everything here is byte-based; the server converts to UTF-16.
 
 use crate::analyze::{self, Class, Lines};
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ops::Range;
+
+/// The most levels of blocks reported inside one another. The deepest
+/// configuration OpenSIPS 4.0.2 ships nests 6. A level of outline is two
+/// levels of JSON, and JSON readers commonly refuse more than 128.
+pub const MAX_DEPTH: usize = 50;
 
 /// A text extent: 0-based lines, 0-based byte columns, end exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +220,7 @@ fn header_before(b: &[u8], classes: &[Class], open: usize) -> (usize, String) {
     (start, text)
 }
 
-fn span(lines: &Lines, r: Range<usize>) -> Span {
+pub(crate) fn span(lines: &Lines, r: Range<usize>) -> Span {
     let (start_line, start_col) = lines.line_col(r.start);
     let (end_line, end_col) = lines.line_col(r.end);
     Span {
@@ -223,7 +232,7 @@ fn span(lines: &Lines, r: Range<usize>) -> Span {
 }
 
 /// The outline: statements and route blocks in text order, with the
-/// blocks of a route body nested under it.
+/// blocks of a route body nested under it, to [`MAX_DEPTH`] levels.
 pub fn outline(text: &str) -> Vec<Sym> {
     let classes = analyze::classify(text);
     let lines = Lines::new(text);
@@ -286,6 +295,9 @@ pub fn outline(text: &str) -> Vec<Sym> {
     for n in &nodes {
         while let Some((_, sym)) = stack.pop_if(|(end, _)| n.start >= *end) {
             place(&mut stack, &mut top, sym);
+        }
+        if stack.len() == MAX_DEPTH {
+            continue;
         }
         stack.push((
             n.end,
@@ -448,7 +460,8 @@ pub fn folds(text: &str) -> Vec<Fold> {
 
 /// The ranges a selection grows through from byte offset `at`,
 /// innermost first: the word under it, each enclosing block statement,
-/// the route block, the whole document.
+/// the route block, the whole document. Past [`MAX_DEPTH`] blocks the
+/// outer ones are left out.
 pub fn selection_chain(text: &str, at: usize) -> Vec<Span> {
     let classes = analyze::classify(text);
     let lines = Lines::new(text);
@@ -472,6 +485,7 @@ pub fn selection_chain(text: &str, at: usize) -> Vec<Span> {
         .map(|n| n.start..n.end)
         .collect();
     around.sort_by_key(|r| r.end - r.start);
+    around.truncate(MAX_DEPTH);
     ranges.extend(around);
     ranges.push(0..b.len());
     ranges.dedup();

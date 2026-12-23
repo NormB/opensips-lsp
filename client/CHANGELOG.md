@@ -2,6 +2,112 @@
 
 All notable changes to the OpenSIPS Routing Script extension.
 
+## [0.28.12] — 2026-12-22
+
+### Changed
+
+- **`install.sh` takes its release tag from `OPENSIPS_LSP_RELEASE`.**
+  - Was: it read `OPENSIPS_LSP_VERSION`, which the server reads as the
+    OpenSIPS release to check against.
+  - Do: set `OPENSIPS_LSP_RELEASE` to install a given release.
+- **The workspace sweep reports only files named as OpenSIPS
+  configurations, or open ones.**
+  - Was: every root `.cfg` in the folder was analyzed, other programs'
+    files included.
+  - Do: open a root with another name to see its problems.
+  - Docs: [Pull diagnostics](https://github.com/NormB/opensips-lsp/blob/main/docs/FEATURES.md#pull-diagnostics).
+- **A route defined in two files of one configuration is flagged in
+  both.**
+  - Was: only a second definition in the same file was flagged.
+  - Effect: OpenSIPS refuses such a configuration, `Script route <x> is
+    redefined`.
+- **`opensips-lsp check` runs the OpenSIPS parser only when you name a
+  binary.**
+  - Was: it ran `opensips` from `PATH`, and exited 2 when there was none.
+  - Effect: without `--bin` or `OPENSIPS_LSP_BIN` the check is static
+    analysis alone, as documented.
+  - Do: pass `--bin opensips` to run the parser from `PATH`.
+
+### Fixed
+
+- **"Extract into a route" no longer changes what the configuration
+  does.**
+  - Was: it lifted a braceless `if` body, a `break` without its loop, and
+    in CRLF files a `return`.
+  - Effect: such a selection is refused, and the new block keeps the
+    document's line endings.
+  - Effect: it is also offered for one whole line.
+  - Docs: [Refactorings](https://github.com/NormB/opensips-lsp/blob/main/docs/FEATURES.md#refactorings).
+- **"Remove duplicate loadmodule" keeps the other code on the line.**
+  - Was: the whole line was deleted.
+  - Effect: only the statement goes when the line holds something else.
+- **Formatting keeps blanks at a line end inside a string or block
+  comment.**
+  - Was: they were stripped, which changed the string's value.
+- **A comment between a route's name and its `{` no longer hides the
+  route.**
+  - Was: `route[x] /* c */ {` was missing from the outline, and calls to
+    it were flagged as undefined.
+- **Go to definition finds failure, reply and branch routes in included
+  files.**
+  - Was: only `route[x]` blocks were searched there, so a jump could land
+    on another kind's block.
+- **Warnings follow edits made in another file.**
+  - Was: editing an open fragment, or deleting an include, left the old
+    warnings on the files that include it.
+  - Effect: those open files are checked again.
+- **A parser error moves with its line while you type.**
+  - Was: it stayed at the old line number until the next save.
+  - Effect: editing the line itself clears the error until the next save.
+- **A parser error in an included file is shown at the `include_file`
+  line.**
+  - Was: for a relative path the error was put on line 1.
+- **`opensips-lsp check` finds the root of a fragment named by a relative
+  path.**
+  - Was: `check inc/a.cfg` could report the root's routes as undefined
+    where `check ./inc/a.cfg` did not.
+- **`opensips-lsp check --bin` takes a path relative to your directory.**
+  - Was: `--bin tools/opensips` was looked for in the directory of the
+    configuration being checked.
+- **Hovers, signature help and parameter hints know modules loaded in
+  included files.**
+  - Was: when two modules export one function name, they could describe
+    the one your configuration does not load.
+- **Formatting counts code after a string or comment that spans lines.**
+  - Was: a brace after the closing quote was ignored, so the lines below
+    it lost their indentation.
+- **An open fragment is checked again when its root is deleted.**
+  - Was: it kept the root's results until the next edit.
+- **`route("` completes only the routes it can call.**
+  - Was: failure, reply, branch and event routes were offered too.
+- **Typing a quote no longer lists every function and keyword.**
+  - Was: any string offered the whole list.
+  - Effect: a string offers only what it can name; `t_on_failure("`
+    offers the failure routes.
+- **Editors without snippet support get plain completions.**
+  - Was: `$1` was inserted as text.
+- **Parameter hints and signature help count optional parameters one by
+  one.**
+  - Was: `lookup(domain [, flags [, aor]])` was read as one parameter,
+    and a blank argument in `f(a, , b)` shifted the later hints.
+- **Changing a setting refreshes the problems in editors that pull
+  them.**
+  - Was: they kept the old list until the next edit.
+- **Deeply nested braces no longer crash the server.**
+  - Was: tens of thousands of nested blocks overflowed the stack.
+  - Limit: the outline shows 50 levels of blocks.
+- **`opensipsLsp.enable` works while the window is open.**
+  - Was: started with it off, the extension ignored the setting and had
+    no toggle command; turning it off left a server running.
+  - Effect: turning it off stops the server, turning it on starts it.
+- **The status bar shows the release after the server restarts.**
+  - Was: it kept the release of the server that had stopped.
+  - Effect: quick setting changes no longer leave two servers running.
+- **The installers install the extension that carries its server.**
+  - Was: they installed the build without one, which on Windows found no
+    server, and `install.ps1` reused an old download.
+  - Do: on Windows, run `install.ps1` again.
+
 ## [0.28.11] — 2026-12-16
 
 ### Changed

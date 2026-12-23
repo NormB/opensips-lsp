@@ -86,7 +86,7 @@ extension and it just works.
   own, leaving a call behind; remove duplicate `loadmodule` lines (a
   second load is a parse error, not untidiness). The extraction
   declines when it would change behaviour — a selection containing
-  `return` is never lifted.
+  `return`, or only part of a statement, `if` or loop, is never lifted.
 - **Live settings** — the runtime toggles apply without restarting
   the server.
 - **Core language and every module, out of the box** — parameters,
@@ -138,7 +138,7 @@ covers installation and usage click by click.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `opensipsLsp.enable` | `true` | Master switch. |
+| `opensipsLsp.enable` | `true` | Runs the server; applies at once. |
 | `opensipsLsp.serverPath` | bundled | Server binary override. |
 | `opensipsLsp.opensipsPath` | `opensips` | Binary for `-C` diagnostics; empty disables. |
 | `opensipsLsp.opensipsSrc` | — | Source tree for completion/hover docs. |

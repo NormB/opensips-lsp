@@ -291,7 +291,8 @@ fn the_toggle_takes_effect_without_a_restart() {
 fn diagnostics_are_not_part_of_the_toggle() {
     let ext = extension_ts();
     let start = ext.find("toggleAssistance").expect("the command exists");
-    let window = &ext[start..(start + 900).min(ext.len())];
+    let body = ext[start..].find("\n        }),").expect("its end");
+    let window = &ext[start..start + body];
     assert!(
         !window.contains("diagnostics"),
         "the toggle silences popups, not the answer to whether the file is \

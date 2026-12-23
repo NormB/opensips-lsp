@@ -262,3 +262,45 @@ fn a_changed_documentation_tree_is_reharvested() {
     assert!(found, "the rebuilt tree was never re-read");
     let _ = child.kill();
 }
+
+/// The closure built after the deletion no longer holds the file, so
+/// the directive that names it is what ties the open root to it.
+#[test]
+fn deleting_an_include_republishes_the_open_root() {
+    let (_scratch, mut child, rx, mut stdin, base, _) = boot("delete");
+    let inc = base.join("inc.cfg");
+    std::fs::write(&inc, "route[HELPER] {\n    exit;\n}\n").unwrap();
+    let main = "include_file \"inc.cfg\"\nroute {\n    route(HELPER);\n}\n";
+    let cfg = base.join("main.cfg");
+    std::fs::write(&cfg, main).unwrap();
+    let uri = format!("file://{}", cfg.display());
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":uri,"languageId":"opensips-cfg","version":1,"text":main}}}),
+    );
+    // the file is gone once the open document has been analyzed
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":7,"method":"textDocument/documentSymbol",
+            "params":{"textDocument":{"uri":uri}}}),
+    );
+    common::wait_for(&rx, |v| v["id"] == 7, "documentSymbol");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::remove_file(&inc).unwrap();
+    common::write_msg(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{
+            "changes":[{"uri": format!("file://{}", inc.display()), "type": 3}]}}),
+    );
+    let d = common::wait_for(
+        &rx,
+        |v| {
+            v["method"] == "textDocument/publishDiagnostics"
+                && v["params"]["diagnostics"].to_string().contains("HELPER")
+        },
+        "a warning after the include was deleted",
+    );
+    assert_eq!(d["params"]["uri"], uri);
+    let _ = child.kill();
+}
