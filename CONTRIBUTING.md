@@ -163,8 +163,9 @@ Monday.
   side. The branch must be up to date with `main`, so the tree that lands is
   the tree that was tested, and a merge starts no tests of its own.
 - `ci-full.yml` runs the same every night, with the macOS build, and by hand.
-  A night that fails opens or updates the issue "Nightly CI full failed"; the
-  next run on `main` that passes closes it. No release waits for a night.
+  A night that fails, and is not started again, opens or updates the issue
+  "Nightly CI full failed"; the next run on `main` that passes closes it. No
+  release waits for a night.
 - The cargo audit runs on a pull request only when it changes `Cargo.toml`, a
   `Cargo.lock`, `scripts/gate.sh` or `ci.yml`. The night always runs it, so
   an advisory published upstream is first seen there.

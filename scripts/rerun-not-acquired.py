@@ -30,6 +30,10 @@ answer is `leave`. Exit status: 0 for either decision; 1 when GitHub could not
 be read, when the re-run was refused, or when a run that would be re-run is
 past its limit, so that a person hears of it; 2 for wrong arguments.
 
+With GITHUB_OUTPUT set, `again=true` is written there when another attempt is
+certain: the re-run was started, or the run has moved on by itself. Whoever
+reads anything else must take the failure as the last word.
+
 A read is retried after each of RETRY_DELAYS when GitHub answers 5xx or not at
 all. The request that starts a re-run is made once: a 5xx does not say that
 nothing was started.
@@ -171,6 +175,13 @@ def past_limit(run):
     return None
 
 
+def say_again():
+    """Tell the workflow that another attempt is certain."""
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with open(path, "a", encoding="utf-8") as out:
+            out.write("again=true\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True)
@@ -183,6 +194,8 @@ def main():
 
     run = gh_json(f"repos/{args.repo}/actions/runs/{args.run_id}")
     attempt = run.get("run_attempt")
+    if args.attempt is not None and (attempt or 0) > args.attempt:
+        say_again()
     limit = None
     if run.get("status") != "completed" or run.get("conclusion") not in ("failure", "cancelled"):
         verdict, why = "leave", f"the run is {run.get('status')}, {run.get('conclusion')}"
@@ -202,6 +215,7 @@ def main():
         return 1
     if verdict == "rerun" and args.apply:
         gh_api("-X", "POST", f"repos/{args.repo}/actions/runs/{args.run_id}/rerun-failed-jobs", read=False)
+        say_again()
         print(f"::notice::Re-ran the failed jobs of run {args.run_id} after attempt {attempt}: {why}")
     return 0
 

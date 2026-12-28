@@ -4,8 +4,9 @@
 # Keeps one open issue for something that failed and that nothing waits for,
 # so that it is seen. `failed` opens the issue <title>, or adds <text> to it
 # once: a run that is re-run and fails again adds nothing. `passed` closes it
-# with <text>. <text> is one line and names the run. ci-full.yml runs it for
-# the night and release.yml for the macOS files, with GITHUB_REPOSITORY set.
+# with <text>. <text> is one line and names the run. For the night,
+# rerun-not-acquired.yml runs `failed` and ci-full.yml `passed`; release.yml runs
+# both for the macOS files. GITHUB_REPOSITORY must be set.
 # tests/report_issue_test.rs drives it.
 set -euo pipefail
 

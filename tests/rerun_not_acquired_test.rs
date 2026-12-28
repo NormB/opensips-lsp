@@ -60,6 +60,12 @@ impl Case {
 
     /// Exit code, output, and the requests that change something.
     fn decide(&self, args: &[&str]) -> (i32, String, String) {
+        let (code, text, posts, _) = self.run_script(args);
+        (code, text, posts)
+    }
+
+    /// What `decide` gives, and what was written to GITHUB_OUTPUT.
+    fn run_script(&self, args: &[&str]) -> (i32, String, String, String) {
         let dir = common::Scratch::numbered_dir("not-acquired");
         let at = dir.path();
         for (name, body) in [
@@ -97,6 +103,7 @@ impl Case {
             .args(["--repo", "o/r", "--run-id", &RUN.to_string()])
             .args(args)
             .env("PATH", path)
+            .env("GITHUB_OUTPUT", at.join("output"))
             .env("RERUN_RETRY_DELAYS", "0,0")
             .output()
             .expect("python3 runs");
@@ -105,8 +112,9 @@ impl Case {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        let posts = std::fs::read_to_string(at.join("posts")).unwrap_or_default();
-        (out.status.code().expect("an exit code"), text, posts)
+        let read = |name: &str| std::fs::read_to_string(at.join(name)).unwrap_or_default();
+        let code = out.status.code().expect("an exit code");
+        (code, text, read("posts"), read("output"))
     }
 
     fn assert_left(&self, why: &str) {
@@ -248,6 +256,105 @@ fn a_refused_rerun_is_made_once_and_fails() {
     let (code, out, posts) = case.decide(&["--apply"]);
     assert_eq!(code, 1, "{out}");
     assert_eq!(posts.lines().count(), 1, "{posts}");
+}
+
+/// rerun-not-acquired.yml files a failed night unless it reads `again=true`,
+/// so the script writes that only when another attempt is certain.
+#[test]
+fn again_is_written_only_when_another_attempt_is_certain() {
+    let captured = Case::captured;
+    let changed = |change: fn(&mut Case)| {
+        let mut case = captured();
+        change(&mut case);
+        case
+    };
+    let apply = ["--attempt", "1", "--apply"];
+    for (what, case) in [
+        ("it was started here", captured()),
+        (
+            "it was started before",
+            changed(|c| c.run["run_attempt"] = json!(2)),
+        ),
+        (
+            "it runs already",
+            changed(|c| {
+                c.run["run_attempt"] = json!(2);
+                c.run["status"] = json!("in_progress");
+                c.run["conclusion"] = json!(null);
+            }),
+        ),
+    ] {
+        let (code, out, _, wrote) = case.run_script(&apply);
+        assert_eq!((code, wrote.as_str()), (0, "again=true\n"), "{what}: {out}");
+    }
+    for (what, case) in [
+        (
+            "a job failed by itself",
+            changed(|c| c.job("CI / fuzz cfg")["conclusion"] = json!("failure")),
+        ),
+        (
+            "the run is past its limit",
+            changed(|c| c.run["updated_at"] = json!("2026-12-18T16:40:36Z")),
+        ),
+        (
+            "the re-run is refused",
+            changed(|c| c.first = "case \"$*\" in *POST*) echo 'gh: HTTP 403' >&2; exit 1 ;; esac"),
+        ),
+        (
+            "GitHub cannot be read",
+            changed(|c| c.first = "echo 'gh: HTTP 502' >&2; exit 1"),
+        ),
+        (
+            "GitHub answers with an older attempt",
+            changed(|c| c.run["run_attempt"] = json!(0)),
+        ),
+    ] {
+        let (_, out, _, wrote) = case.run_script(&apply);
+        assert_eq!(wrote, "", "{what}: {out}");
+    }
+    let (_, out, _, wrote) = captured().run_script(&[]);
+    assert_eq!(wrote, "", "nothing was started: {out}");
+}
+
+/// Only the workflow that runs after a night knows whether another attempt
+/// comes, so it files the night, and ci-full.yml only closes the issue.
+#[test]
+fn a_failed_night_is_filed_only_when_no_further_attempt_comes() {
+    let read = |name: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+        std::fs::read_to_string(path.join(name)).expect(name)
+    };
+    let night = read("ci-full.yml");
+    assert!(
+        night.contains("-issue.sh passed") && !night.contains("-issue.sh failed"),
+        "ci-full.yml closes the issue and never files it"
+    );
+    let watcher = read("rerun-not-acquired.yml");
+    let (before, step) = watcher
+        .split_once("      - name: File the failed night\n")
+        .expect("the step that files the night");
+    assert!(
+        before.contains("      - id: decide\n"),
+        "the decision has an id"
+    );
+    let (condition, rest) = step.split_once("        env:\n").expect("env");
+    let condition = condition.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        condition,
+        "if: >- ${{ !cancelled() && github.event_name == 'workflow_run' \
+         && github.event.workflow_run.name == 'CI full' \
+         && github.event.workflow_run.event == 'schedule' \
+         && github.event.workflow_run.head_branch == 'main' \
+         && steps.decide.outputs.again != 'true' }}"
+    );
+    let (env, command) = rest.split_once("        run: ").expect("run");
+    for value in ["workflow_run.head_sha }}", "workflow_run.html_url }}"] {
+        assert!(env.contains(value), "it names the failed run: {value}");
+    }
+    assert!(
+        command.contains("-issue.sh failed") && !command.contains("${{"),
+        "the values reach the shell through env: {command}"
+    );
 }
 
 /// The script names the aggregates by their job names, and the workflow

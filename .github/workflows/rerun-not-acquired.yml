@@ -3,7 +3,8 @@ name: Re-run jobs no runner took
 # GitHub cancels a job that no hosted runner takes, and its run ends as
 # failed although nothing ran red. This re-runs the failed jobs of such a
 # run. scripts/rerun-not-acquired.py holds the whole decision and its
-# limits; tests/rerun_not_acquired_test.rs drives it.
+# limits; tests/rerun_not_acquired_test.rs drives it. When no further attempt
+# comes, a failed night of ci-full.yml is filed as an issue.
 #
 # `workflow_run` runs this file and the script from the default branch,
 # never from a pull request, and the event's values reach the shell only
@@ -35,11 +36,13 @@ jobs:
       contents: read
       checks: read
       actions: write
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - env:
+      - id: decide
+        env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -53,3 +56,19 @@ jobs:
           else
             python3 -I scripts/rerun-not-acquired.py --repo "$GITHUB_REPOSITORY" --run-id "$INPUT_RUN_ID"
           fi
+      # Also when the step before failed: it does so for a run past its limit,
+      # and when GitHub could not be read.
+      - name: File the failed night
+        if: >-
+          ${{ !cancelled() && github.event_name == 'workflow_run'
+          && github.event.workflow_run.name == 'CI full'
+          && github.event.workflow_run.event == 'schedule'
+          && github.event.workflow_run.head_branch == 'main'
+          && steps.decide.outputs.again != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN: ${{ github.event.workflow_run.html_url }}
+        run: >-
+          scripts/report-issue.sh failed "Nightly CI full failed"
+          "The nightly CI full run on $SHA failed: $RUN"
