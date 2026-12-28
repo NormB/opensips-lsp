@@ -19,14 +19,14 @@ fn repo_file(name: &str) -> String {
 }
 
 /// The builds of a release: the extension's platform, the server's
-/// architecture and its system, as `release.yml` packages them.
+/// architecture and its system, as `release-build.yml` packages them.
 fn builds() -> Vec<(String, String, String)> {
     let triple = Regex::new(r#""((?:linux|darwin|win32)-\w+) (\w+) ([\w-]+)""#).unwrap();
     let found: Vec<_> = triple
-        .captures_iter(&repo_file(".github/workflows/release.yml"))
+        .captures_iter(&repo_file(".github/workflows/release-build.yml"))
         .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
         .collect();
-    assert_eq!(found.len(), 6, "the platform builds of release.yml");
+    assert_eq!(found.len(), 6, "the platform builds of release-build.yml");
     found
 }
 

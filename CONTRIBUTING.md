@@ -36,7 +36,7 @@ A crate's maintainers can yank a version after it lands, so a push of
 an unchanged tree can fail it: move off the version with `cargo update -p <crate>`.
 Last, the push hook runs osv-scanner over every tracked JavaScript
 lockfile, `client/package-lock.json` among them, and refuses a known
-vulnerability; CI's npm-audit job runs the same
+vulnerability; CI's hooks job runs the same
 `scripts/gate.sh npm-audit`. An advisory published after a version
 lands fails an unchanged tree the same way: move off the version in
 `client/`.
@@ -159,21 +159,40 @@ Monday.
   `windows-2025`), never a `-latest` label: GitHub moves those and
   retires old images on its own dates. `tests/runner_images_test.rs`
   holds the list.
-- A pull request waits for `CI success` (`ci.yml`): the Linux jobs.
-  `ci-full.yml` runs those again with the release's macOS server
-  builds on every push to `main`, every night, on a version pull
-  request (`vX.Y.Z: ...`) and by hand, and reports `CI full success`.
-  The release refuses a tag unless that check passed on the tagged
-  commit (`scripts/ci-full-gate.sh`), so a retired macOS image stops
-  a release before it builds anything.
-- The cargo audit job runs on a pull request only when it changes
-  `Cargo.toml`, a `Cargo.lock`, `scripts/gate.sh` or `ci.yml`. An
-  advisory published upstream fails the nightly run, which opens or
-  updates the issue "Nightly CI full failed"; the next run on `main` that
-  passes closes it.
+- A pull request waits for `CI success` (`ci.yml`): four Linux jobs side by
+  side. The branch must be up to date with `main`, so the tree that lands is
+  the tree that was tested, and a merge starts no tests of its own.
+- `ci-full.yml` runs the same every night, with the macOS build, and by hand.
+  A night that fails opens or updates the issue "Nightly CI full failed"; the
+  next run on `main` that passes closes it. No release waits for a night.
+- The cargo audit runs on a pull request only when it changes `Cargo.toml`, a
+  `Cargo.lock`, `scripts/gate.sh` or `ci.yml`. The night always runs it, so
+  an advisory published upstream is first seen there.
 - GitHub cancels a job that no hosted runner takes, and the run ends as
   failed. `rerun-not-acquired.yml` re-runs the failed jobs of such a run,
   for up to six hours; a run in which any job failed on its own is left.
+
+## Releases
+
+1. Open the version pull request: title `vX.Y.Z: ...`, or a `release/`
+   branch, in this repository. Beside CI, `release-build.yml` builds the
+   release files from its head commit. Merge it when `CI success` and `Linux
+   and Windows files` are green.
+2. Push the tag `vX.Y.Z` on the merged commit at once; there is nothing to
+   wait for. `release.yml` publishes the files the pull request built, after
+   it compared the tree and the sha256 of each
+   (`scripts/release-build.py`).
+3. The macOS files follow into the same release, and onto Open VSX, when
+   their build is green on that tree. The universal extension goes to Open
+   VSX last, when every platform build is served there. When one of these is
+   missing, the issue "The newest release is not complete (macOS files,
+   universal extension)" opens and names the command.
+
+When the pull request did not build or test the tagged tree (it came from a
+fork, was merged too early, or failed), the tag's run does that by itself
+first. It takes some minutes longer and needs nobody. Nothing a fork ran is
+ever published. `gh workflow run release-build.yml -f what=files` (or
+`macos`) tries a build without a release.
 
 ## Changelog entries
 

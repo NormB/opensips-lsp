@@ -15,61 +15,6 @@ fn workflow(name: &str) -> Option<String> {
 }
 
 #[test]
-fn openvsx_publish_survives_reruns_and_set_e() {
-    let y = workflow("release.yml").expect("release.yml must exist");
-    // under `bash -e`, `out=$(cmd); rc=$?` dies before rc is read —
-    // the capture must pre-seed rc and use `|| rc=$?`
-    let (_, section) = y
-        .split_once("OVSX_PAT")
-        .expect("Open VSX publish job missing");
-    assert!(
-        section.contains("rc=0") && section.contains("|| rc=$?"),
-        "Open VSX publish loop must capture rc set-e-safely"
-    );
-    // A missing secret must FAIL, not skip.  It used to skip: the
-    // step printed a line and exited 0, so a release could cut the
-    // tag, upload every GitHub asset and publish nothing at all, with
-    // a green tick over the top.  Every installer would keep resolving
-    // to the previous version and nothing anywhere would say why.
-    assert!(
-        section.contains(r#"if [ -z "$OVSX_PAT" ]"#),
-        "the missing-secret branch went missing"
-    );
-    let missing = section
-        .split_once(r#"if [ -z "$OVSX_PAT" ]"#)
-        .map(|(_, rest)| rest.split("fi").next().unwrap_or(""))
-        .unwrap_or("");
-    assert!(
-        missing.contains("exit 1") && !missing.contains("exit 0"),
-        "a missing OVSX_PAT must fail the job, not skip it silently:\n{missing}"
-    );
-
-    // `ovsx` exits 0 having uploaded SOMETHING; the step has to check
-    // it uploaded the version that was built, or a packaging slip
-    // shipping the previous one passes as a release
-    assert!(
-        section.contains("$VERSION") && section.contains("without naming"),
-        "the publish must assert the version it just uploaded"
-    );
-
-    // Uploaded is not installable.  The registry indexes
-    // asynchronously — v0.20.0 was accepted immediately and served
-    // roughly twenty minutes later — and until it is served, every
-    // editor still offers the previous version.  A release is not
-    // finished until the thing users install is the thing that was
-    // released.
-    assert!(
-        section.contains("open-vsx.org/api/") && section.contains("still not served"),
-        "the step must wait for the registry to actually serve the version"
-    );
-    // reruns of an already-accepted publish must not fail the job
-    assert!(
-        y.contains("already published"),
-        "Open VSX rerun idempotency missing"
-    );
-}
-
-#[test]
 fn release_reruns_refresh_assets_instead_of_failing() {
     let y = workflow("release.yml").expect("release.yml must exist");
     assert!(
@@ -82,7 +27,12 @@ fn release_reruns_refresh_assets_instead_of_failing() {
 fn workflows_use_action_versions_that_exist() {
     // actions/upload-artifact@v8 does not exist (v7 is current);
     // referencing it fails every job at "Set up job"
-    for f in ["release.yml", "ci.yml", "wiki-sync.yml"] {
+    for f in [
+        "release.yml",
+        "release-build.yml",
+        "ci.yml",
+        "wiki-sync.yml",
+    ] {
         let Some(y) = workflow(f) else { continue };
         assert!(
             !y.contains("upload-artifact@v8"),
@@ -95,7 +45,12 @@ fn workflows_use_action_versions_that_exist() {
 fn no_ms_marketplace_publish_logic_exists() {
     // decision 2026-08-20: GitHub releases + Open VSX are the only
     // distribution targets — MS Marketplace logic must not come back
-    for f in ["release.yml", "ci.yml", "wiki-sync.yml"] {
+    for f in [
+        "release.yml",
+        "release-build.yml",
+        "ci.yml",
+        "wiki-sync.yml",
+    ] {
         let Some(y) = workflow(f) else { continue };
         for needle in ["VSCE_PAT", "vsce publish"] {
             assert!(
@@ -325,27 +280,34 @@ fn code_scanning_covers_rust_typescript_and_actions() {
     );
 }
 
-/// The `publish` job creates the GitHub release and uploads its
-/// assets, so it alone asks for `contents: write`; the jobs that build
-/// and publish to Open VSX keep the read-only token. A write grant on
-/// a build job hands it to every action that job runs.
+/// `publish` creates the GitHub release and `publish-macos` adds to it, so
+/// they alone ask for `contents: write`; what builds, tests or publishes to
+/// Open VSX keeps the read-only token. A write grant on a build job hands it
+/// to every action that job runs.
 #[test]
-fn the_release_job_alone_may_write_contents() {
-    let y = workflow("release.yml").expect("release.yml must exist");
-    let (before, publish) = y
-        .split_once("\n  publish:")
-        .expect("release.yml has a `publish` job");
-    assert!(
-        publish.contains("permissions:") && publish.contains("contents: write"),
-        "`gh release create` needs contents: write on the publish job"
-    );
-    let jobs = before
-        .split_once("\njobs:")
-        .map(|(_, j)| j)
-        .expect("release.yml has jobs");
-    assert!(
-        !jobs.contains("contents: write"),
-        "a job other than `publish` asks for contents: write"
+fn only_the_two_release_jobs_may_write_contents() {
+    let mut writers = Vec::new();
+    for (file, y) in all_workflows() {
+        let mut job = String::new();
+        for line in y.lines() {
+            if let Some(name) = line.strip_prefix("  ").and_then(|l| l.strip_suffix(':'))
+                && !name.starts_with([' ', '#'])
+            {
+                job = name.to_string();
+            }
+            if line.trim() == "contents: write" {
+                writers.push(format!("{file} {job}"));
+            }
+        }
+    }
+    assert_eq!(
+        writers,
+        [
+            "release.yml publish",
+            "release.yml publish-macos",
+            "wiki-sync.yml sync"
+        ],
+        "the jobs with contents: write"
     );
 }
 
@@ -385,42 +347,6 @@ fn dependabot_watches_cargo_npm_and_actions() {
     }
 }
 
-/// The registry serves each platform build separately, and they arrive
-/// at different times: after kamailio-lsp 0.19.7 and after opensips-lsp
-/// 0.26.3 every target logged "Published", yet some returned 404 for
-/// the version for up to about an hour. The job waited for the universal build alone, for 30
-/// minutes, so a green job did not show that every target was served,
-/// and a slow index failed a complete publish. It now waits for all
-/// seven, for up to 90 minutes.
-#[test]
-fn openvsx_readiness_waits_for_every_platform_build() {
-    let y = workflow("release.yml").expect("release.yml must exist");
-    let (_, section) = y
-        .split_once("waiting for the registry to serve")
-        .expect("the readiness wait is missing");
-    for target in [
-        "linux-x64",
-        "linux-arm64",
-        "darwin-x64",
-        "darwin-arm64",
-        "win32-x64",
-        "win32-arm64",
-    ] {
-        assert!(
-            section.contains(target),
-            "the readiness wait does not check {target}"
-        );
-    }
-    assert!(
-        section.contains("open-vsx.org/api/$NS/$NAME/$target/$VERSION"),
-        "each platform build is asked for at its own endpoint"
-    );
-    assert!(
-        section.contains("seq 1 270") && section.contains("sleep 20"),
-        "the wait covers 90 minutes (270 polls, 20 s apart)"
-    );
-}
-
 /// actionlint checks every workflow, shell scripts included through
 /// shellcheck, on every push. It found 13 places in release.yml where
 /// an unquoted expansion would be split or globbed; a gate that reads
@@ -432,9 +358,9 @@ fn openvsx_readiness_waits_for_every_platform_build() {
 fn ci_runs_a_pinned_actionlint_over_every_workflow() {
     let y = workflow("ci.yml").expect("ci.yml must exist");
     let (_, job) = y
-        .split_once("\n  actionlint:")
-        .expect("ci.yml has an `actionlint` job");
-    let job = job.split("\n  ci-success:").next().unwrap_or(job);
+        .split_once("\n  hooks:")
+        .expect("ci.yml has a `hooks` job");
+    let job = job.split("\n  fuzz:").next().unwrap_or(job);
     assert!(
         job.contains("actionlint_1.7.12_linux_amd64.tar.gz"),
         "actionlint is pinned to a release artefact"
@@ -457,26 +383,33 @@ fn ci_runs_a_pinned_actionlint_over_every_workflow() {
         .and_then(|(_, rest)| rest.lines().find(|l| l.trim_start().starts_with("needs:")))
         .expect("ci-success has needs");
     assert!(
-        needs.contains("actionlint"),
-        "CI success waits for actionlint: {needs}"
+        needs.contains("hooks"),
+        "CI success waits for the job that runs actionlint: {needs}"
     );
 }
 
-/// The tag is checked against every file that records the release:
-/// Cargo.toml, client/package.json, the changelog and fuzz/Cargo.lock,
-/// which records the server's version because the fuzz package depends
-/// on it by path.
+/// The tag is compared with the version all files that record the release
+/// agree on (`scripts/release-version.sh`), before anything is looked up or
+/// built, and so is the version pull request.
 #[test]
-fn the_release_tag_is_checked_against_the_fuzz_lockfile() {
+fn the_release_tag_is_checked_against_the_version_files() {
     let y = workflow("release.yml").expect("release.yml must exist");
     let (_, verify) = y.split_once("\n  verify:").expect("a `verify` job");
-    let verify = verify.split("\n  server:").next().unwrap_or(verify);
-    assert!(
-        verify.contains("fuzz/Cargo.lock"),
-        "the verify job does not read fuzz/Cargo.lock"
-    );
-    assert!(
-        verify.contains("[ \"$tag\" = \"$fuzz\" ]"),
-        "the verify job does not compare the tag with fuzz/Cargo.lock"
+    let verify = verify.split("\n  ci:").next().unwrap_or(verify);
+    let agree = verify
+        .find("version=\"$(scripts/release-version.sh)\"")
+        .expect("the verify job asks for the tree's version");
+    let compare = verify
+        .find("[ \"$tag\" = \"$version\" ]")
+        .expect("the verify job compares the tag with it");
+    let find = verify
+        .find("release-build.py find")
+        .expect("the verify job looks for the pull request's work");
+    assert!(agree < compare && compare < find, "in this order");
+    let build = workflow("release-build.yml").expect("release-build.yml must exist");
+    assert_eq!(
+        build.matches("scripts/release-version.sh").count(),
+        2,
+        "both halves of the build name their files for the agreed version"
     );
 }

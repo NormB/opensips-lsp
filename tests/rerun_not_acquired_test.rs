@@ -27,6 +27,9 @@ struct Case {
     run: Value,
     jobs: Value,
     annotations: Value,
+    /// The newest run of the same workflow and branch.
+    newest: u64,
+    newest_from: &'static str,
     /// What the stand-in `gh` does before it answers.
     first: &'static str,
 }
@@ -40,6 +43,8 @@ impl Case {
             }),
             jobs: fixture("jobs.json"),
             annotations: fixture("annotations.json"),
+            newest: RUN,
+            newest_from: "o/r",
             first: "",
         }
     }
@@ -61,6 +66,11 @@ impl Case {
             ("run", &self.run),
             ("jobs", &self.jobs),
             ("annotations", &self.annotations),
+            (
+                "newer",
+                &json!({ "workflow_runs": [{ "id": RUN, "head_repository": { "full_name": "o/r" } },
+                    { "id": self.newest, "head_repository": { "full_name": self.newest_from } }] }),
+            ),
         ] {
             std::fs::write(at.join(name), body.to_string()).expect(name);
         }
@@ -70,6 +80,7 @@ impl Case {
             format!(
                 "#!/usr/bin/env bash\ncd '{}'\n{}\ncase \"$*\" in\n\
                  *POST*) echo \"$*\" >>posts ;;\n\
+                 */workflows/9/runs*branch=fix%2Fx*) cat newer ;;\n\
                  */jobs*) cat jobs ;;\n\
                  */annotations*) cat annotations ;;\n\
                  *) cat run ;;\nesac\n",
@@ -122,6 +133,33 @@ fn without_apply_nothing_is_rerun() {
     let (code, out, posts) = Case::captured().decide(&[]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("rerun") && posts.is_empty(), "{out}{posts}");
+}
+
+/// The runs of one pull request share a concurrency group, and the one that
+/// starts last cancels the others: a re-run of an old one would stop the run
+/// of the newest push.
+#[test]
+fn a_run_that_a_newer_push_replaced_is_left() {
+    let mut case = Case::captured();
+    case.run["id"] = json!(RUN);
+    case.run["workflow_id"] = json!(9);
+    case.run["event"] = json!("pull_request");
+    case.run["head_branch"] = json!("fix/x");
+    case.run["head_repository"] = json!({ "full_name": "o/r" });
+    let (code, out, posts) = case.decide(&["--apply"]);
+    assert!(
+        code == 0 && !posts.is_empty(),
+        "the newest run is re-run: {out}"
+    );
+    case.newest = RUN + 1;
+    case.assert_left("run 78 has replaced it");
+    // a fork's branch of the same name is another pull request
+    case.newest_from = "someone/r";
+    let (code, out, posts) = case.decide(&["--apply"]);
+    assert!(
+        code == 0 && !posts.is_empty(),
+        "a fork replaces nothing: {out}"
+    );
 }
 
 #[test]
@@ -224,6 +262,7 @@ fn the_names_are_the_workflows_own() {
     for (file, workflow, aggregate) in [
         ("ci.yml", "CI", Some("CI success")),
         ("ci-full.yml", "CI full", Some("CI full success")),
+        ("release-build.yml", "Release build", None),
         ("release.yml", "Release", None),
     ] {
         let text = read(&format!(".github/workflows/{file}"));
@@ -234,7 +273,7 @@ fn the_names_are_the_workflows_own() {
         }
     }
     assert!(
-        watcher.contains("workflows: [CI, CI full, Release]"),
-        "rerun-not-acquired.yml does not watch the three workflows"
+        watcher.contains("workflows: [CI, CI full, Release build, Release]"),
+        "rerun-not-acquired.yml does not watch the four workflows"
     );
 }

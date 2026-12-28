@@ -14,7 +14,7 @@
 #   scripts/grammar-sanitize.sh check <grammar-dir> <cfg-dir>...
 #   scripts/grammar-sanitize.sh plant <grammar-dir> <cfg-dir>...
 #
-# CI runs both (.github/workflows/ci.yml, job grammar-sanitizers).  Needs
+# CI runs both (.github/workflows/ci.yml, job editors).  Needs
 # gcc with its sanitizer runtimes; scripts/tree-sitter-cli.sh gives the CLI.
 set -euo pipefail
 

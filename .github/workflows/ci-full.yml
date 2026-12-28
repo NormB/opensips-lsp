@@ -1,16 +1,13 @@
 name: CI full
 
-# Everything: ci.yml's pull-request gate and the macOS server builds,
-# which a pull request does not wait for. Hosted macOS runners are
-# sometimes not acquired for an hour or more, and the builds have not
-# failed on code, so they run here: on every push to `main`, every night,
-# on a version pull request, and by hand. The release's `verify` job
-# refuses a tag unless `CI full success` passed on the tagged commit
-# (scripts/ci-full-gate.sh), so no release ships an unbuilt macOS row.
+# Every night, and by hand: ci.yml's pull-request gate on `main` as it is, and
+# the macOS files of release-build.yml. The night finds what no change brings:
+# an advisory published upstream, a retired runner image, a new toolchain.
+#
+# A merge starts nothing here. Branch protection lets a pull request land only
+# when it is up to date with `main` and `CI success` passed, so the tree on
+# `main` is the one that was tested. And no release waits for this workflow.
 on:
-  push:
-    branches: [main]
-  pull_request:
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
@@ -19,83 +16,24 @@ permissions:
   contents: read
 
 jobs:
-  # A pull request runs this workflow only when it is a version pull
-  # request: `vX.Y.Z: ...` titles, or a release/ branch. Every other one
-  # skips each job without taking a runner.
   ci:
     name: CI
-    if: >-
-      github.event_name != 'pull_request'
-      || startsWith(github.head_ref, 'release/')
-      || (startsWith(github.event.pull_request.title, 'v') && contains(github.event.pull_request.title, ': '))
     uses: ./.github/workflows/ci.yml
 
-  # The release builds the macOS servers on a fixed image, and only a
-  # pushed tag used to read that image's label: v0.28.2's tag found
-  # macos-14 retired and could not be released. These are release.yml's
-  # macOS rows, with the oldest macOS the binary runs on read back from
-  # it.
-  macos-servers:
-    if: >-
-      github.event_name != 'pull_request'
-      || startsWith(github.head_ref, 'release/')
-      || (startsWith(github.event.pull_request.title, 'v') && contains(github.event.pull_request.title, ': '))
-    name: macOS server (${{ matrix.arch }})
-    strategy:
-      matrix:
-        include:
-          - arch: aarch64
-            runner: macos-26
-            minos: "11.0"
-          - arch: x86_64
-            runner: macos-26
-            minos: "10.12"
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target || '' }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: build as the release does
-        env:
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.minos }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          if [ -n "$TARGET" ]; then
-            cargo build --release --target "$TARGET"
-            echo "BIN=target/$TARGET/release/opensips-lsp" >> "$GITHUB_ENV"
-          else
-            cargo build --release
-            echo "BIN=target/release/opensips-lsp" >> "$GITHUB_ENV"
-          fi
-      - name: the binary names the oldest macOS it runs on
-        env:
-          MINOS: ${{ matrix.minos }}
-        run: |
-          set -euo pipefail
-          build="$(xcrun vtool -show-build "$BIN")"
-          echo "$build"
-          # arm64 writes `minos`, x86_64 below 10.14 writes `version`
-          found="$(echo "$build" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')"
-          [ "$found" = "$MINOS" ] || {
-            echo "::error::the binary requires macOS $found, expected $MINOS"
-            exit 1
-          }
+  # The rows a release builds: v0.28.2's tag found macos-14 retired and could
+  # not be released.
+  macos:
+    name: macOS
+    uses: ./.github/workflows/release-build.yml
+    with:
+      what: macos
 
-  # The check the release gate reads. `if: always()` keeps a failed need
-  # from skipping it; it passes only when every need succeeded.
+  # `if: always()` keeps a failed need from skipping it; it passes only when
+  # every need succeeded.
   ci-full-success:
     name: CI full success
-    if: >-
-      always() && (github.event_name != 'pull_request'
-      || startsWith(github.head_ref, 'release/')
-      || (startsWith(github.event.pull_request.title, 'v') && contains(github.event.pull_request.title, ': ')))
-    needs: [ci, macos-servers]
+    if: always()
+    needs: [ci, macos]
     runs-on: ubuntu-24.04
     steps:
       - name: every job succeeded
@@ -111,10 +49,9 @@ jobs:
           fi
           echo "all CI full jobs green"
 
-  # A pull request audits its dependencies only when it changes them, so
-  # an advisory published upstream is first seen here, at night. One open
-  # issue collects the failures; the next run on `main` that passes, a
-  # re-run of the failed one included, closes it (scripts/nightly-issue.sh).
+  # One open issue collects the failures of the nights; the next run on
+  # `main` that passes, a re-run of the failed one included, closes it
+  # (scripts/report-issue.sh).
   nightly-issue:
     name: file the nightly failure as an issue
     needs: [ci-full-success]
@@ -130,12 +67,14 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: scripts/nightly-issue.sh failed
+        run: >-
+          scripts/report-issue.sh failed "Nightly CI full failed"
+          "The nightly CI full run on $GITHUB_SHA failed: $RUN"
 
   nightly-issue-close:
     name: close the nightly failure's issue
     needs: [ci-full-success]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -147,4 +86,6 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: scripts/nightly-issue.sh passed
+        run: >-
+          scripts/report-issue.sh passed "Nightly CI full failed"
+          "CI full passed on $GITHUB_SHA: $RUN"

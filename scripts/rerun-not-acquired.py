@@ -3,8 +3,9 @@
 
 GitHub cancels a job when no hosted runner takes it: the job ends with the
 conclusion `cancelled`, no steps, and the annotation in NOT_ACQUIRED, and its
-run ends as failed although nothing ran red. The macOS builds of ci-full.yml
-end so when macOS runners are short, and a release waits for that check.
+run ends as failed although nothing ran red. The macOS builds of
+release-build.yml end so when macOS runners are short, and then the macOS
+files of a release are missing until they are built.
 
 The answer is `rerun` only when every job of the attempt succeeded, was
 skipped, or never started. One kind of failed job does not block it: the
@@ -14,8 +15,10 @@ needs that failed is in the same list and blocks by itself.
 
 Everything else is left for a person: a job that failed or timed out, a job
 cancelled after its first step began, a job a person cancelled (no such
-annotation), and a run past its limit: MAX_ELAPSED_S from its creation to its
-last update, or MAX_ATTEMPTS attempts. Each attempt that loses a job waits in
+annotation), a pull request's run that a newer one has replaced, which the
+re-run would cancel (they share a concurrency group), and a run past its
+limit: MAX_ELAPSED_S from its creation to its last update, or MAX_ATTEMPTS
+attempts. Each attempt that loses a job waits in
 GitHub's queue for about 15 minutes, so the time is reached first.
 
 Usage:
@@ -40,6 +43,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
 AGGREGATES = ("CI success", "CI / CI success", "CI full success")
@@ -142,6 +146,21 @@ def elapsed_seconds(run):
     return int((updated - created).total_seconds())
 
 
+def replaced(repo, run):
+    """The newer run of the same workflow and pull request branch, or None."""
+    if run.get("event") != "pull_request":
+        return None
+    path = (f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs"
+            f"?event=pull_request&branch={urllib.parse.quote(run['head_branch'], safe='')}&per_page={PER_PAGE}")
+    answer = gh_json(path)
+    if not isinstance(answer, dict) or not isinstance(answer.get("workflow_runs"), list):
+        raise ApiError(f"{path}: no runs list")
+    # a fork's branch can have the same name
+    source = lambda r: (r.get("head_repository") or {}).get("full_name")
+    newest = max((r["id"] for r in answer["workflow_runs"] if source(r) == source(run)), default=run["id"])
+    return newest if newest > run["id"] else None
+
+
 def past_limit(run):
     """Why the run gets no further attempt without a person, or None."""
     if run["run_attempt"] >= MAX_ATTEMPTS:
@@ -171,6 +190,9 @@ def main():
         verdict, why = "leave", f"the run has moved on from attempt {args.attempt} to attempt {attempt}"
     else:
         verdict, why = judge_jobs(args.repo, read_jobs(args.repo, args.run_id, attempt))
+        newer = replaced(args.repo, run) if verdict == "rerun" else None
+        if newer:
+            verdict, why = "leave", f"run {newer} has replaced it"
         limit = past_limit(run) if verdict == "rerun" else None
         if limit:
             verdict = "leave"

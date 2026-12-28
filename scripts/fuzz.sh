@@ -4,6 +4,8 @@
 #
 #   scripts/fuzz.sh list               the targets, one per line
 #   scripts/fuzz.sh run TARGET SECONDS run one target from its seeds
+#   scripts/fuzz.sh smoke SECONDS      build every target once, then run them
+#                                      for SECONDS, one for each processor
 #   scripts/fuzz.sh plant [TARGET...]  plant a panic in the code each target
 #                                      reads, run the target, expect the crash
 #
@@ -73,6 +75,35 @@ run() {
     -max_total_time="$seconds" -print_final_stats=1 -artifact_prefix="$artifacts") || status=$?
   rm -rf "$tmp"
   return "$status"
+}
+
+# smoke SECONDS: every target, side by side.
+smoke() {
+  local seconds="$1" list logs target failed=0
+  if ! [[ "$seconds" =~ ^[1-9][0-9]*$ ]]; then
+    echo "fuzz.sh: seconds must be a positive whole number, got '$seconds'" >&2
+    return 2
+  fi
+  list="$(targets)"
+  # The build that run makes too, so that each run below finds it made.
+  (cd "$fuzz" && cargo fuzz build --fuzz-dir "$fuzz" --target "$(rustc -vV | sed -n 's/^host: //p')")
+  logs="$(mktemp -d)"
+  # A target that fails stops no other: each leaves its log, and a second
+  # file only when it passed.
+  # shellcheck disable=SC2016  # expanded by the inner bash
+  xargs -P "$(nproc)" -I{} bash -c '"$0" run "$1" "$2" >"$3/$1.log" 2>&1 && touch "$3/$1.passed"' \
+    "$root/scripts/fuzz.sh" {} "$seconds" "$logs" <<<"$list" || true
+  while read -r target; do
+    if [ -e "$logs/$target.passed" ]; then
+      echo "passed: $target ($(grep -E '^stat::number_of_executed_units' "$logs/$target.log" | tr -s ' '))"
+    else
+      echo "::error::fuzz target $target failed; its log ends:"
+      tail -n 60 "$logs/$target.log"
+      failed=1
+    fi
+  done <<<"$list"
+  rm -rf "$logs"
+  return "$failed"
 }
 
 plant() {
@@ -187,6 +218,9 @@ case "${1:-}" in
   run)
     [ $# -eq 3 ] || { echo "usage: scripts/fuzz.sh run TARGET SECONDS" >&2; exit 2; }
     run "$2" "$3" ;;
+  smoke)
+    [ $# -eq 2 ] || { echo "usage: scripts/fuzz.sh smoke SECONDS" >&2; exit 2; }
+    smoke "$2" ;;
   plant) shift; plant "$@" ;;
-  *) echo "usage: scripts/fuzz.sh list | run TARGET SECONDS | plant [TARGET...]" >&2; exit 2 ;;
+  *) echo "usage: scripts/fuzz.sh list | run TARGET SECONDS | smoke SECONDS | plant [TARGET...]" >&2; exit 2 ;;
 esac

@@ -1,8 +1,14 @@
 name: CI
 
 # The pull-request gate: the jobs every pull request waits for, all on
-# Linux. Pushes to `main`, the nightly run and version pull requests run
-# it again from ci-full.yml, together with the macOS builds.
+# Linux. ci-full.yml runs it again every night, and release.yml runs it for a
+# tag whose pull request it did not pass on.
+#
+# Hosted runners are shared by every repository of the account, and a job
+# waits for one longer than it works: on 23 December 16 jobs of at most 4
+# minutes took 27. So what is short shares a job, each check as a step that
+# runs whether or not the one before it passed, and no job but the last
+# waits for another.
 on:
   pull_request:
   workflow_call:
@@ -11,39 +17,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the run of the old one useless.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Which jobs a pull request needs. Outside a pull request (ci-full.yml's
-  # push, nightly and manual runs) every job runs.
-  changes:
-    name: what the pull request changes
-    runs-on: ubuntu-24.04
-    outputs:
-      audit: ${{ steps.paths.outputs.audit }}
-    steps:
-      # a pull request checks out its merge commit; its first parent is
-      # the base branch, so the diff between them is what the PR changes
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - id: paths
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          audit=true
-          if [ "$EVENT" = pull_request ]; then
-            changed="$(git diff --name-only HEAD^1 HEAD)"
-            echo "$changed"
-            # what cargo audit reads, and what runs it
-            grep -qxE 'Cargo\.(toml|lock)|fuzz/Cargo\.(toml|lock)|scripts/gate\.sh|\.github/workflows/ci\.yml' <<<"$changed" || audit=false
-          fi
-          echo "audit=$audit" >> "$GITHUB_OUTPUT"
-
   rust:
     name: Rust (fmt, clippy, tests)
     runs-on: ubuntu-24.04
@@ -84,62 +66,11 @@ jobs:
       - name: rustdoc (missing docs are errors)
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
-  client:
-    name: VS Code client (tsc + behaviour)
+  # What an editor loads: the VS Code extension and the tree-sitter grammar.
+  editors:
+    name: VS Code client and tree-sitter grammar
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: client
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
-      # `ci` installs exactly the locked tree and fails if the lock
-      # and the manifest disagree; `install` would quietly resolve
-      # something else
-      - run: npm ci
-      - run: npm run compile
-      # what the extension DOES: `tsc` cannot see whether an included
-      # fragment is actually re-associated, whether an untrusted folder
-      # is denied a checker to run, or whether a runtime toggle
-      # restarts the server when it should not — and the Rust gate can
-      # only see that the strings are there
-      - run: npm test
-      # the same command `release.yml` packages with. `tsc` and the
-      # behaviour suites both pass on a manifest `vsce` will refuse —
-      # `@types/vscode` above `engines.vscode` is the one that bit us —
-      # and without this step the refusal first appears on a pushed tag,
-      # after the release job has already built the server artefacts.
-      - run: npx --yes @vscode/vsce package --out /tmp/ci-package-check.vsix
-
-  grammar:
-    name: tree-sitter grammar
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: tree-sitter-opensips
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
-      - name: generate and test with the pinned tree-sitter CLI
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cli="$(../scripts/tree-sitter-cli.sh)"
-          "$cli" generate
-          "$cli" test
-
-  grammar-sanitizers:
-    name: tree-sitter grammar under ASan and UBSan
-    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,71 +83,105 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             build-essential bison flex libssl-dev pkg-config
-      - name: provision the OpenSIPS trees whose .cfg files are parsed
-        run: scripts/proof-env.sh
       - name: install the pinned tree-sitter CLI
+        id: tools
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/tree-sitter-cli.sh
+      - name: provision the OpenSIPS trees whose .cfg files are parsed
+        id: trees
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: scripts/proof-env.sh
       # scanner.c and parser.c are C that editors compile and load.  A
-      # check that cannot fail proves nothing, so the job first plants a
+      # check that cannot fail proves nothing, so this first plants a
       # one-byte out-of-bounds read and a signed overflow in a copy of
       # scanner.c and requires each stage to report both.
       - name: the sanitizers catch a fault planted in a copy of scanner.c
+        id: plant
+        if: ${{ !cancelled() && steps.trees.outcome == 'success' }}
         run: scripts/grammar-sanitize.sh plant tree-sitter-opensips tests/grammar
       - name: corpus tests and every shipped and fixture .cfg under ASan and UBSan
+        if: ${{ !cancelled() && steps.plant.outcome == 'success' }}
         run: |
           # one argument per pinned tree: OPENSIPS_LSP_TEST_TREES is <version>=<path>,...
           mapfile -t trees < <(echo "$OPENSIPS_LSP_TEST_TREES" | tr ',' '\n' | cut -d= -f2)
           scripts/grammar-sanitize.sh check tree-sitter-opensips tests/grammar tree-sitter-opensips/test "${trees[@]}"
-
-  # An advisory published upstream fails an unchanged tree, so a pull
-  # request runs this only when it changes the lock files or the audit
-  # itself. ci-full.yml runs it on every push to `main` and every night,
-  # and files an issue when the nightly run fails.
-  audit:
-    name: Advisories (cargo audit)
-    needs: changes
-    if: needs.changes.outputs.audit == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # dependabot opens PRs; it does not fail a build.  A dependency
-      # that grows an advisory between bumps should stop the line here
-      # rather than wait to be noticed.  scripts/gate.sh audit is the rule
-      # the pre-push hook runs too: cargo audit --deny warnings over
-      # Cargo.lock and fuzz/Cargo.lock, so a version yanked from crates.io
-      # fails, not only a vulnerability.
-      - name: install cargo-audit
-        run: cargo install cargo-audit --locked
-      - run: scripts/gate.sh audit
-
-  npm-audit:
-    name: Advisories (osv-scanner, JavaScript lockfiles)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The VS Code extension ships the client's runtime node_modules, so an
-      # advised version in client/package-lock.json reaches every user.
-      # scripts/gate.sh npm-audit is the rule the pre-push hook runs too:
-      # osv-scanner over every tracked JavaScript lockfile, refusing a known
-      # vulnerability and an osv-scanner.toml entry that matches nothing.
-      # The gate names the osv-scanner release and its sha256, so this job,
-      # the hooks job and a local push run the same one. It comes with the
-      # job's token (tests/workflow_downloads_test.rs).
-      - name: install osv-scanner, pinned by sha256
+      - name: generate and test with the pinned tree-sitter CLI
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: tree-sitter-opensips
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          cli="$(../scripts/tree-sitter-cli.sh)"
+          "$cli" generate
+          "$cli" test
+      # `ci` installs exactly the locked tree and fails if the lock
+      # and the manifest disagree; `install` would quietly resolve
+      # something else
+      - name: the client's locked dependencies install
+        id: npm
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        working-directory: client
+        run: npm ci
+      - name: the client compiles (tsc)
+        id: compile
+        if: ${{ !cancelled() && steps.npm.outcome == 'success' }}
+        working-directory: client
+        run: npm run compile
+      # what the extension DOES: `tsc` cannot see whether an included
+      # fragment is actually re-associated, whether an untrusted folder
+      # is denied a checker to run, or whether a runtime toggle
+      # restarts the server when it should not — and the Rust gate can
+      # only see that the strings are there
+      - name: the client behaves (npm test)
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        working-directory: client
+        run: npm test
+      # the same command scripts/package-extension.sh packages with. `tsc` and the
+      # behaviour suites both pass on a manifest `vsce` will refuse —
+      # `@types/vscode` above `engines.vscode` is the one that bit us —
+      # and without this step the refusal first appears on a pushed tag,
+      # after the release job has already built the server artefacts.
+      - name: the client can be packaged
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        working-directory: client
+        run: npx --yes @vscode/vsce package --out /tmp/ci-package-check.vsix
+
+  # The git hooks and the checks they run, and the short checks beside them.
+  hooks:
+    name: git hooks, advisories, MSRV and workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # a pull request checks out its merge commit; its first parent is
+      # the base branch, so the diff between them is what the PR changes
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: clippy
+      # it keeps cargo-audit, whose build takes longer than all the rest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # the hooks run scripts/gate.sh, which needs the rustfmt nightly, the
+      # MSRV toolchain, cargo-audit and osv-scanner; the hooks' tests run
+      # them on a stand-in crate. The gate names the osv-scanner release and
+      # its sha256, so this job and a local push run the same one. It comes
+      # with the job's token (tests/workflow_downloads_test.rs).
+      - name: install what the gate runs
+        id: tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$(scripts/fmt.sh toolchain)" --profile minimal --component rustfmt
+          msrv="$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)"
+          rustup toolchain install "$msrv" --profile minimal
+          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+          cargo install cargo-audit --locked
           read -r version sha256 < <(scripts/gate.sh osv-scanner-pin)
           gh release download "v$version" --repo google/osv-scanner \
             --pattern osv-scanner_linux_amd64 --dir "$RUNNER_TEMP"
@@ -224,40 +189,60 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           install -m 0755 "$RUNNER_TEMP/osv-scanner_linux_amd64" "$RUNNER_TEMP/bin/osv-scanner"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: scripts/gate.sh npm-audit
-
-  msrv:
-    name: MSRV (rust-version in Cargo.toml)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: read the declared MSRV
-        id: msrv
-        run: echo "v=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ steps.msrv.outputs.v }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: git hooks
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: scripts/test-hooks.sh
       # the manifest claims this version compiles the crate; this is
       # what makes that a fact rather than a hope
-      - run: cargo check --all-targets
-
-  actionlint:
-    name: Workflows (actionlint)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: MSRV (rust-version in Cargo.toml)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: cargo "+$MSRV" check --all-targets
+      # The VS Code extension ships the client's runtime node_modules, so an
+      # advised version in client/package-lock.json reaches every user.
+      # scripts/gate.sh npm-audit is the rule the pre-push hook runs too:
+      # osv-scanner over every tracked JavaScript lockfile, refusing a known
+      # vulnerability and an osv-scanner.toml entry that matches nothing.
+      - name: advisories (osv-scanner, JavaScript lockfiles)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: scripts/gate.sh npm-audit
+      # An advisory published upstream fails an unchanged tree, so a pull
+      # request runs the audit only when it changes the lock files or the
+      # audit itself. ci-full.yml runs it every night and files an issue
+      # when that run fails. Outside a pull request it always runs.
+      - name: whether the pull request changes what cargo audit reads
+        id: paths
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          audit=true
+          if [ "$EVENT" = pull_request ]; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            echo "$changed"
+            # what cargo audit reads, and what runs it
+            grep -qxE 'Cargo\.(toml|lock)|fuzz/Cargo\.(toml|lock)|scripts/gate\.sh|\.github/workflows/ci\.yml' <<<"$changed" || audit=false
+          fi
+          echo "audit=$audit" >> "$GITHUB_OUTPUT"
+      # dependabot opens PRs; it does not fail a build.  A dependency
+      # that grows an advisory between bumps should stop the line here
+      # rather than wait to be noticed.  scripts/gate.sh audit is the rule
+      # the pre-push hook runs too: cargo audit --deny warnings over
+      # Cargo.lock and fuzz/Cargo.lock, so a version yanked from crates.io
+      # fails, not only a vulnerability.
+      - name: advisories (cargo audit)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.paths.outputs.audit != 'false' }}
+        run: scripts/gate.sh audit
       # actionlint checks the `run:` scripts through shellcheck, and
       # skips those checks, and passes, when shellcheck is missing
       - name: shellcheck is present
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: command -v shellcheck && shellcheck --version
       # with the job's token: github.com refuses a tokenless release
       # download now and then (tests/workflow_downloads_test.rs)
       - name: install actionlint 1.7.12, pinned by sha256
+        id: actionlint
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -266,34 +251,15 @@ jobs:
           tar xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
       # no file list: every workflow under .github/workflows
       - name: actionlint
+        if: ${{ !cancelled() && steps.actionlint.outcome == 'success' }}
         run: ./actionlint -color
 
-  fuzz-targets:
-    name: list the fuzz targets
-    runs-on: ubuntu-24.04
-    outputs:
-      targets: ${{ steps.list.outputs.targets }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # read from fuzz/Cargo.toml, so a new target runs here with no list
-      # to keep in step
-      - id: list
-        run: |
-          set -euo pipefail
-          targets="$(scripts/fuzz.sh list | python3 -I -c 'import json, sys; print(json.dumps(sys.stdin.read().split()))')"
-          echo "targets=$targets" >> "$GITHUB_OUTPUT"
-
+  # Every target of fuzz/Cargo.toml, built once: 60 seconds each side by side,
+  # and then each with a panic planted in the code it reads.
   fuzz:
-    name: fuzz ${{ matrix.target }}
-    needs: fuzz-targets
+    name: fuzz targets
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
     env:
       CARGO_FUZZ_VERSION: '0.13.2'
       CARGO_FUZZ_SHA256: 'b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c'
@@ -305,6 +271,7 @@ jobs:
       # cargo-fuzz comes with the job's token: a tokenless download got
       # HTTP 403 on 2026-11-25 (tests/workflow_downloads_test.rs)
       - name: install the fuzz toolchain and cargo-fuzz
+        id: tools
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -319,67 +286,32 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz -> target
-      - name: run for 60 seconds from the seeds
-        env:
-          TARGET: ${{ matrix.target }}
-        run: scripts/fuzz.sh run "$TARGET" 60
+      - name: run every target for 60 seconds from the seeds
+        run: scripts/fuzz.sh smoke 60
       # a target that cannot find a panic planted in the code it reads
       # proves nothing by finding none
-      - name: plant a panic where the target reads; the target must find it
-        env:
-          TARGET: ${{ matrix.target }}
-        run: PLANT_SECONDS=300 scripts/fuzz.sh plant "$TARGET"
+      - name: plant a panic where each target reads; the target must find it
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: PLANT_SECONDS=300 scripts/fuzz.sh plant
       # a crash input is kept for 7 days, to be turned into a regression
       # test; it is never committed as it is
-      - name: keep the crash input
+      - name: keep the crash inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crash-${{ matrix.target }}
-          path: fuzz/artifacts/${{ matrix.target }}/
+          name: fuzz-crashes
+          path: fuzz/artifacts/
           retention-days: 7
           if-no-files-found: ignore
-
-  hooks:
-    name: git hooks (scripts/test-hooks.sh)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: clippy
-      # the hooks run scripts/gate.sh, which needs the rustfmt nightly, the
-      # MSRV toolchain, cargo-audit and osv-scanner; the hooks' tests run
-      # them on a stand-in crate
-      - name: install what the gate runs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          rustup toolchain install "$(scripts/fmt.sh toolchain)" --profile minimal --component rustfmt
-          rustup toolchain install "$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)" --profile minimal
-          cargo install cargo-audit --locked
-          read -r version sha256 < <(scripts/gate.sh osv-scanner-pin)
-          gh release download "v$version" --repo google/osv-scanner \
-            --pattern osv-scanner_linux_amd64 --dir "$RUNNER_TEMP"
-          echo "$sha256  $RUNNER_TEMP/osv-scanner_linux_amd64" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          install -m 0755 "$RUNNER_TEMP/osv-scanner_linux_amd64" "$RUNNER_TEMP/bin/osv-scanner"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: scripts/test-hooks.sh
 
   # Aggregate gate for branch protection: one required context.
   # Without `if: always()` a failed need skips this job, and branch
   # protection counts a skipped required check as passed, so it runs every
-  # time and passes only when every need succeeded. `audit` alone may be
-  # skipped: `changes` decided the pull request does not touch what it reads.
+  # time and passes only when every need succeeded.
   ci-success:
     name: CI success
     if: always()
-    needs: [changes, rust, client, grammar, grammar-sanitizers, audit, npm-audit, msrv, actionlint, fuzz, hooks]
+    needs: [rust, editors, hooks, fuzz]
     runs-on: ubuntu-24.04
     steps:
       - name: every CI job succeeded
@@ -387,7 +319,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          failed="$(jq -r 'to_entries[] | select(.value.result != "success" and (.key != "audit" or .value.result != "skipped")) | "\(.key): \(.value.result)"' <<<"$NEEDS")"
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")"
           if [ -n "$failed" ]; then
             echo "::error::CI jobs did not succeed:"
             echo "$failed"

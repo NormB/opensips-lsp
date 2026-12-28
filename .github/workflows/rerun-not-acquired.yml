@@ -11,7 +11,7 @@ name: Re-run jobs no runner took
 # changes nothing.
 on:
   workflow_run:
-    workflows: [CI, CI full, Release]
+    workflows: [CI, CI full, Release build, Release]
     types: [completed]
   workflow_dispatch:
     inputs:

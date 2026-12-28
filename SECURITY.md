@@ -57,7 +57,7 @@ minimatch 11.0.10. Neither that advisory nor
 (`minimatch.escape()`, fixed in 11.0.8) covers that release, so the
 ignore entry in `client/osv-scanner.toml` is gone.
 
-CI's npm-audit job and the push hook run osv-scanner over every
+CI's hooks job and the push hook run osv-scanner over every
 tracked JavaScript lockfile (`scripts/gate.sh npm-audit`). They fail on
 any advisory in [osv.dev](https://osv.dev/) that covers a locked
 version, these two included, unless an ignore entry in force says why
@@ -98,6 +98,17 @@ gh attestation verify opensips-lsp-<tag>-x86_64-linux-gnu.tar.gz \
 
 The `publish` job runs both checks before it creates the release, so a
 release whose files do not verify is never published.
+
+After v0.28.12 the macOS files are added to a release when they are ready,
+with files of their own: `SHA256SUMS-macos.txt`, its `.sigstore.json` and
+`opensips-lsp-<tag>-macos.intoto.jsonl`. The same commands check them, with those
+names.
+
+The files are built once, in the run of `release-build.yml` on the version
+pull request, and the release run publishes those bytes after it compared
+their source tree and their SHA-256. The provenance therefore names the
+release run and the tag: it says who checked, signed and published the
+files. When the pull request did not build them, the release run does.
 
 ## Data handling
 
