@@ -80,21 +80,39 @@ fn another_word_is_refused() {
     assert_eq!(report("maybe", None), (2, String::new()));
 }
 
-/// Both callers name the run, so that a person finds it, and the title they
-/// open an issue with is the one they close.
+/// Every call names the run, so that a person finds it. A night is filed by
+/// one workflow and closed by another, under the same title.
 #[test]
 fn the_workflows_report_the_night_and_the_macos_files() {
-    for (file, calls) in [("ci-full.yml", 2), ("release.yml", 2)] {
-        let yml = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(".github/workflows")
-                .join(file),
-        )
-        .expect(file);
-        for outcome in ["failed", "passed"] {
-            let call = format!("scripts/report-issue.sh {outcome} ");
-            assert_eq!(yml.matches(&call).count(), 1, "{file}: {outcome}");
-        }
-        assert_eq!(yml.matches("$RUN").count(), calls, "{file} names the run");
+    let read = |file: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+        std::fs::read_to_string(path.join(file)).expect(file)
+    };
+    for (file, failed, passed) in [
+        ("rerun-not-acquired.yml", 1, 0),
+        ("ci-full.yml", 0, 1),
+        ("release.yml", 1, 1),
+    ] {
+        let yml = read(file);
+        let calls = |outcome: &str| {
+            yml.matches(&format!("scripts/report-issue.sh {outcome} "))
+                .count()
+        };
+        assert_eq!(
+            (calls("failed"), calls("passed")),
+            (failed, passed),
+            "{file}"
+        );
+        assert_eq!(
+            yml.matches("$RUN").count(),
+            failed + passed,
+            "{file} names the run"
+        );
+    }
+    for file in ["rerun-not-acquired.yml", "ci-full.yml"] {
+        assert!(
+            read(file).contains(" \"Nightly CI full failed\"\n"),
+            "{file} names the night's issue"
+        );
     }
 }

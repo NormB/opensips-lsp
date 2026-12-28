@@ -49,28 +49,9 @@ jobs:
           fi
           echo "all CI full jobs green"
 
-  # One open issue collects the failures of the nights; the next run on
-  # `main` that passes, a re-run of the failed one included, closes it
-  # (scripts/report-issue.sh).
-  nightly-issue:
-    name: file the nightly failure as an issue
-    needs: [ci-full-success]
-    if: failure() && github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: >-
-          scripts/report-issue.sh failed "Nightly CI full failed"
-          "The nightly CI full run on $GITHUB_SHA failed: $RUN"
-
+  # A night that failed is filed as an issue by rerun-not-acquired.yml, once no
+  # further attempt comes. The next run on `main` that passes, a re-run of the
+  # failed one included, closes it here (scripts/report-issue.sh).
   nightly-issue-close:
     name: close the nightly failure's issue
     needs: [ci-full-success]
