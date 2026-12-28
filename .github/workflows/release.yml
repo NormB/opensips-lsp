@@ -1,30 +1,42 @@
 name: Release
 
+# Publishes a tag. The version pull request built the files and ran the tests
+# on the tagged tree, so this run looks for them (scripts/release-build.py
+# find), checks them, attests, signs and publishes. What the pull request did
+# not do, or not with success, this run does by itself first; it waits for no
+# other run and for no night.
+#
+# Linux and Windows go out without macOS. The macOS files follow into the same
+# release when their build is green on this tree; when it is not, an issue says
+# so and nothing else is held back.
 on:
   push:
     tags: ['v*']
 
-# Read-only by default; the one job that creates the GitHub release
-# asks for write in its own block.
+# Read-only by default; only the two jobs that create the GitHub release and
+# add to it ask for write, in their own blocks.
 permissions:
   contents: read
 
 jobs:
   verify:
-    # The tag is what publishes, and nothing checked that it agrees
-    # with the tree it points at. A tag one minor ahead of the source
+    # The tag is what publishes. A tag one minor ahead of the source
     # would build the OLD version's artefacts, publish them under the
-    # new tag, and repoint `/releases/latest` — which is what
-    # `install.sh` resolves — at a release whose contents are a
-    # version behind its own name.
+    # new tag, and repoint `/releases/latest` at a release whose contents
+    # are a version behind its own name.
     name: Tag matches the tree
     runs-on: ubuntu-24.04
-    # the CI full gate below waits up to 120 minutes for ci-full.yml
-    timeout-minutes: 130
+    timeout-minutes: 15
     permissions:
       contents: read
-      # the CI full gate reads the tagged commit's check runs
-      checks: read
+      # the pull request that was merged as this commit, its runs, their files
+      actions: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.find.outputs.head }}
+      tested: ${{ steps.find.outputs.tested }}
+      files: ${{ steps.find.outputs.files }}
+      macos: ${{ steps.find.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,255 +45,78 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME#v}"
-          crate=$(python3 - <<'EOF'
-          import re, pathlib
-          text = pathlib.Path("Cargo.toml").read_text()
-          pkg = text.split("[package]", 1)[1].split("\n[", 1)[0]
-          print(re.search(r'^version = "([^"]+)"', pkg, re.M).group(1))
-          EOF
-          )
-          ext=$(python3 -c "import json;print(json.load(open('client/package.json'))['version'])")
-          # the fuzz package depends on the server by path, so its lock
-          # file records the server's version too
-          fuzz=$(python3 -I -c "import re;print(re.search(r'name = \"opensips-lsp\"\nversion = \"([^\"]+)\"', open('fuzz/Cargo.lock').read()).group(1))")
-          echo "tag=$tag crate=$crate extension=$ext fuzz-lock=$fuzz"
-          [ "$tag" = "$crate" ] || { echo "::error::tag $tag != Cargo.toml $crate"; exit 1; }
-          [ "$tag" = "$ext" ]   || { echo "::error::tag $tag != package.json $ext"; exit 1; }
-          [ "$tag" = "$fuzz" ]  || { echo "::error::tag $tag != fuzz/Cargo.lock $fuzz"; exit 1; }
+          version="$(scripts/release-version.sh)"
+          [ "$tag" = "$version" ] || {
+            echo "::error::the tag says $tag, the tree says $version; take the tag back: git push origin :refs/tags/$GITHUB_REF_NAME"
+            exit 1
+          }
           # a section for the tag that describes a change a user gets
           scripts/release-notes.sh "$tag" client/CHANGELOG.md
-      # A pull request does not build the macOS servers; ci-full.yml
-      # does, on every push to `main`. The tag is usually pushed right
-      # after the merge, so this waits for that run, and refuses the tag
-      # unless `CI full success` passed on the tagged commit.
-      - name: CI full success passed on the tagged commit
+      - name: What the pull request built and tested on this tree
+        id: find
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-full-gate.sh wait "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+        run: python3 -I scripts/release-build.py find --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
 
-  server:
-    name: Server (${{ matrix.arch }})
+  ci:
+    name: CI
     needs: [verify]
-    strategy:
-      matrix:
-        include:
-          - arch: x86_64
-            os: linux-gnu
-            runner: ubuntu-24.04
-          - arch: aarch64
-            os: linux-gnu
-            runner: ubuntu-24.04-arm
-          # The macOS rows are also built by ci-full.yml's
-          # `macos-servers` job on every push to `main`, and `verify`
-          # refuses a tag where it did not pass; tests/runner_images_test.rs
-          # holds the two files to the same rows. `minos` is the
-          # oldest macOS the binary runs on: v0.28.1's assets report
-          # 11.0 (arm64) and 10.12 (x86_64), and the build sets it
-          # instead of leaving it to the toolchain's default.
-          - arch: aarch64
-            os: darwin
-            runner: macos-26
-            minos: "11.0"
-          - arch: x86_64
-            os: darwin
-            runner: macos-26
-            minos: "10.12"
-            # GitHub retired the Intel macos-13 runners; cross-compile
-            # the x86_64 slice on the arm64 runner instead
-            target: x86_64-apple-darwin
-          - arch: x86_64
-            os: windows
-            runner: windows-2025
-          - arch: aarch64
-            os: windows
-            runner: windows-11-arm
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target || '' }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build and package
-        shell: bash
-        run: |
-          if [ "${{ matrix.os }}" = "darwin" ]; then
-            export MACOSX_DEPLOYMENT_TARGET="${{ matrix.minos }}"
-          fi
-          if [ -n "${{ matrix.target }}" ]; then
-            cargo build --release --target "${{ matrix.target }}"
-            BINDIR="target/${{ matrix.target }}/release"
-          else
-            cargo build --release
-            BINDIR="target/release"
-          fi
-          if [ "${{ matrix.os }}" = "darwin" ]; then
-            # the record of what the asset requires; ci.yml asserts it
-            xcrun vtool -show-build "$BINDIR/opensips-lsp" || true
-          fi
-          if [ "${{ matrix.os }}" = "windows" ]; then
-            # zip: what Windows users (and Explorer) expect
-            7z a -tzip \
-              "opensips-lsp-${GITHUB_REF_NAME}-${{ matrix.arch }}-windows.zip" \
-              "./$BINDIR/opensips-lsp.exe" >/dev/null
-          else
-            tar -C "$BINDIR" -czf \
-              "opensips-lsp-${GITHUB_REF_NAME}-${{ matrix.arch }}-${{ matrix.os }}.tar.gz" \
-              opensips-lsp
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: server-${{ matrix.arch }}-${{ matrix.os }}
-          path: |
-            opensips-lsp-*.tar.gz
-            opensips-lsp-*.zip
+    if: needs.verify.outputs.tested != 'true'
+    uses: ./.github/workflows/ci.yml
 
-  vsix:
-    name: VS Code extension (platform builds)
-    needs: [server]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: server-*
-          path: dist
-          merge-multiple: true
-      - name: Package platform + universal builds
-        working-directory: client
-        run: |
-          npm ci --no-audit --no-fund
-          npm run compile
-          # platform builds carry the matching server binary
-          for triple in "linux-x64 x86_64 linux-gnu" "linux-arm64 aarch64 linux-gnu" \
-                        "darwin-arm64 aarch64 darwin" "darwin-x64 x86_64 darwin" \
-                        "win32-x64 x86_64 windows" "win32-arm64 aarch64 windows"; do
-            read -r target arch os <<<"$triple"
-            rm -rf server && mkdir server
-            if [ "$os" = "windows" ]; then
-              unzip -q -d server \
-                "../dist/opensips-lsp-${GITHUB_REF_NAME}-${arch}-windows.zip"
-            else
-              tar -C server -xzf \
-                "../dist/opensips-lsp-${GITHUB_REF_NAME}-${arch}-${os}.tar.gz"
-            fi
-            npx --yes @vscode/vsce package --target "$target" --out \
-              "opensips-lsp-ext-${GITHUB_REF_NAME}-${target}.vsix"
-          done
-          # universal build: no binary, PATH/setting fallback
-          rm -rf server
-          npx --yes @vscode/vsce package --out \
-            "opensips-lsp-ext-${GITHUB_REF_NAME}.vsix"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vsix
-          path: client/*.vsix
+  build:
+    name: Build
+    needs: [verify]
+    if: needs.verify.outputs.files == ''
+    uses: ./.github/workflows/release-build.yml
+    with:
+      what: files
 
-  openvsx:
-    name: Open VSX
-    needs: [vsix]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: vsix
-      - name: Publish to Open VSX
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: |
-          # A release that quietly publishes nothing is worse than one
-          # that fails: the tag is cut, the GitHub assets are up, and
-          # every installer still resolves to the previous version
-          # with a green tick above it saying otherwise.
-          if [ -z "$OVSX_PAT" ]; then
-            echo "::error::OVSX_PAT is not set, so nothing can be published"
-            echo "The GitHub release is complete; only the Open VSX half"
-            echo "is missing.  Set the secret and re-run this job."
-            exit 1
-          fi
-          # Publisher, name and version all read from the packaged
-          # manifest, so they cannot drift from what was actually
-          # built.  The namespace is needed for a first publish and is
-          # idempotent afterwards.
-          read -r NS NAME VERSION <<<"$(python3 -c "import zipfile,json,glob; \
-            m=json.loads(zipfile.ZipFile(sorted(glob.glob('*.vsix'))[0]).read('extension/package.json')); \
-            print(m['publisher'], m['name'], m['version'])")"
-          echo "publishing $NS.$NAME $VERSION"
-          npx --yes ovsx create-namespace "$NS" -p "$OVSX_PAT" || true
-          for f in *.vsix; do
-            rc=0
-            out=$(npx --yes ovsx publish "$f" -p "$OVSX_PAT" 2>&1) || rc=$?
-            echo "$out"
-            if [ $rc -ne 0 ]; then
-              # a rerun of an already-accepted publish is not a failure
-              echo "$out" | grep -q "already published" || exit 1
-              echo "skipping $f (already published)"
-              continue
-            fi
-            # `ovsx` exits 0 having uploaded something; make it say it
-            # uploaded THIS version, so a packaging slip that ships the
-            # previous one cannot pass as a release
-            echo "$out" | grep -q "$VERSION" || {
-              echo "::error::publish of $f reported success without naming $VERSION"
-              exit 1
-            }
-          done
+  macos:
+    name: macOS
+    needs: [verify]
+    if: needs.verify.outputs.macos == ''
+    uses: ./.github/workflows/release-build.yml
+    with:
+      what: macos
 
-          # Uploaded is not installable.  The registry indexes
-          # asynchronously, and each platform build separately: after
-          # every target logged "Published", some returned 404 for the
-          # version for up to about an hour.  Until a target is served,
-          # `install.sh` and every editor on that platform still offer
-          # the previous version.  Wait for all of them.
-          echo "waiting for the registry to serve $NS.$NAME $VERSION"
-          pending="universal linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64"
-          for _ in $(seq 1 270); do
-            left=""
-            for target in $pending; do
-              if [ "$target" = universal ]; then
-                url="https://open-vsx.org/api/$NS/$NAME/$VERSION"
-              else
-                url="https://open-vsx.org/api/$NS/$NAME/$target/$VERSION"
-              fi
-              code=$(curl -s -o /dev/null -w '%{http_code}' "$url")
-              [ "$code" = "200" ] || left="$left $target"
-            done
-            pending="${left# }"
-            if [ -z "$pending" ]; then
-              echo "every target visible after $SECONDS seconds"
-              exit 0
-            fi
-            sleep 20
-          done
-          echo "::error::$VERSION was accepted but is still not served after 90 minutes for: $pending"
-          echo "The GitHub release is complete and the upload was accepted;"
-          echo "this is the registry not indexing it.  Check"
-          echo "https://open-vsx.org/extension/$NS/$NAME before re-running."
-          exit 1
-
+  # In the conditions below a job that was skipped has not passed: each part
+  # was either proven by the pull request, or its job here ended `success`.
   publish:
     name: GitHub release
-    needs: [server, vsix]
+    needs: [verify, ci, build]
+    if: >-
+      !cancelled() && needs.verify.result == 'success'
+      && (needs.verify.outputs.tested == 'true' || needs.ci.result == 'success')
+      && (needs.verify.outputs.files != '' || needs.build.result == 'success')
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     # creates the release and uploads its assets
     permissions:
       contents: write
+      # the files may be those of the pull request's run
+      actions: read
       # Sigstore signs with a short-lived certificate for this job's OIDC
       # identity; the attestation is stored with the repository.
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: tree
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          merge-multiple: true
+          name: release-files
+          run-id: ${{ needs.verify.outputs.files || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: They are the files built from this tree
+        env:
+          COMMIT: ${{ needs.verify.outputs.files && needs.verify.outputs.head || github.sha }}
+          BUILT_BY: ${{ needs.verify.outputs.files || github.run_id }}
+        run: |
+          python3 -I tree/scripts/release-build.py check --what files --tag "$GITHUB_REF_NAME" \
+            --commit "$COMMIT" --run "$BUILT_BY" .
       # OpenSSF Scorecard's Signed-Releases check reads only the asset
       # names of the last five releases: it wants a signature
       # (*.sigstore.json among others) and provenance (*.intoto.jsonl).
@@ -351,4 +186,224 @@ jobs:
               --generate-notes \
               ./opensips-lsp-*.tar.gz ./opensips-lsp-*.zip ./*.vsix \
               ./SHA256SUMS.txt ./SHA256SUMS.txt.sigstore.json ./*.intoto.jsonl
+          fi
+
+  # Beside the GitHub release: Open VSX takes minutes to serve what it was
+  # given. The universal build is left to openvsx-universal.
+  openvsx:
+    name: Open VSX
+    needs: [verify, ci, build]
+    if: >-
+      !cancelled() && needs.verify.result == 'success'
+      && (needs.verify.outputs.tested == 'true' || needs.ci.result == 'success')
+      && (needs.verify.outputs.files != '' || needs.build.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+          run-id: ${{ needs.verify.outputs.files || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: They are the files built from this tree
+        env:
+          COMMIT: ${{ needs.verify.outputs.files && needs.verify.outputs.head || github.sha }}
+          BUILT_BY: ${{ needs.verify.outputs.files || github.run_id }}
+        run: |
+          python3 -I scripts/release-build.py check --what files --tag "$GITHUB_REF_NAME" \
+            --commit "$COMMIT" --run "$BUILT_BY" dist
+      - name: Publish the Linux and Windows builds to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: scripts/publish-openvsx.sh dist/*-linux-*.vsix dist/*-win32-*.vsix
+
+  # The macOS files, with a checksum list, signature and provenance of their
+  # own: nothing that was published is replaced.
+  publish-macos:
+    name: GitHub release (macOS)
+    needs: [verify, publish, macos]
+    if: >-
+      !cancelled() && needs.publish.result == 'success'
+      && (needs.verify.outputs.macos != '' || needs.macos.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # adds assets to the release
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: tree
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-macos
+          run-id: ${{ needs.verify.outputs.macos || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: They are the files built from this tree
+        env:
+          COMMIT: ${{ needs.verify.outputs.macos && needs.verify.outputs.head || github.sha }}
+          BUILT_BY: ${{ needs.verify.outputs.macos || github.run_id }}
+        run: |
+          python3 -I tree/scripts/release-build.py check --what macos --tag "$GITHUB_REF_NAME" \
+            --commit "$COMMIT" --run "$BUILT_BY" .
+      - name: Write the checksums
+        run: |
+          set -euo pipefail
+          sha256sum -- opensips-lsp-*.tar.gz ./*.vsix > SHA256SUMS-macos.txt
+          cat SHA256SUMS-macos.txt
+      - name: Attest build provenance
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            opensips-lsp-*.tar.gz
+            *.vsix
+            SHA256SUMS-macos.txt
+      - name: Keep the provenance bundle as a release asset
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp "$PROVENANCE_BUNDLE" "opensips-lsp-${GITHUB_REF_NAME}-macos.intoto.jsonl"
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.0.6
+      - name: Sign the checksum list
+        run: |
+          cosign sign-blob --yes \
+            --bundle SHA256SUMS-macos.txt.sigstore.json \
+            SHA256SUMS-macos.txt
+      - name: Verify the signature and the provenance file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER: https://github.com/${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          cosign verify-blob \
+            --bundle SHA256SUMS-macos.txt.sigstore.json \
+            --certificate-identity "$SIGNER" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS-macos.txt
+          gh attestation verify SHA256SUMS-macos.txt \
+            --bundle "opensips-lsp-${GITHUB_REF_NAME}-macos.intoto.jsonl" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          sha256sum -c SHA256SUMS-macos.txt
+      - name: Add the macOS files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" --clobber \
+            ./opensips-lsp-*.tar.gz ./*.vsix \
+            ./SHA256SUMS-macos.txt ./SHA256SUMS-macos.txt.sigstore.json ./*.intoto.jsonl
+
+  openvsx-macos:
+    name: Open VSX (macOS)
+    needs: [verify, publish, macos]
+    if: >-
+      !cancelled() && needs.publish.result == 'success'
+      && (needs.verify.outputs.macos != '' || needs.macos.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-macos
+          path: macos
+          run-id: ${{ needs.verify.outputs.macos || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: They are the files built from this tree
+        env:
+          COMMIT: ${{ needs.verify.outputs.macos && needs.verify.outputs.head || github.sha }}
+          BUILT_BY: ${{ needs.verify.outputs.macos || github.run_id }}
+        run: |
+          python3 -I scripts/release-build.py check --what macos --tag "$GITHUB_REF_NAME" \
+            --commit "$COMMIT" --run "$BUILT_BY" macos
+      - name: Publish the macOS builds to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: scripts/publish-openvsx.sh macos/*.vsix
+
+  # An editor takes the newest version that has a build for its platform or a
+  # universal one, and the universal one has no server. So it goes out when
+  # every platform build of this version is served, and not at all before.
+  openvsx-universal:
+    name: Open VSX (universal)
+    needs: [verify, openvsx, openvsx-macos]
+    if: >-
+      !cancelled() && needs.openvsx.result == 'success'
+      && needs.openvsx-macos.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+          run-id: ${{ needs.verify.outputs.files || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: They are the files built from this tree
+        env:
+          COMMIT: ${{ needs.verify.outputs.files && needs.verify.outputs.head || github.sha }}
+          BUILT_BY: ${{ needs.verify.outputs.files || github.run_id }}
+        run: |
+          python3 -I scripts/release-build.py check --what files --tag "$GITHUB_REF_NAME" \
+            --commit "$COMMIT" --run "$BUILT_BY" dist
+      - name: Publish the universal build to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: scripts/publish-openvsx.sh "dist/opensips-lsp-ext-${GITHUB_REF_NAME}.vsix"
+
+  # Nothing waits for macOS, so a release without it, or without the universal
+  # build that comes last, must be seen. A job that
+  # no runner took is asked for again (rerun-not-acquired.yml); this job then
+  # runs again too, and closes the issue.
+  macos-issue:
+    name: Say whether the whole release is out
+    needs: [publish, openvsx, macos, publish-macos, openvsx-macos, openvsx-universal]
+    if: always() && needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ needs.publish-macos.result == 'success' && needs.openvsx-macos.result == 'success' && needs.openvsx-universal.result == 'success' }}
+          RESULTS: Open VSX ${{ needs.openvsx.result }}, macOS build ${{ needs.macos.result }}, macOS on GitHub ${{ needs.publish-macos.result }}, macOS on Open VSX ${{ needs.openvsx-macos.result }}, universal on Open VSX ${{ needs.openvsx-universal.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="The newest release is not complete (macOS files, universal extension)"
+          if [ "$OUT" = true ]; then
+            scripts/report-issue.sh passed "$title" "All of $GITHUB_REF_NAME is out: $RUN"
+          else
+            scripts/report-issue.sh failed "$title" "$GITHUB_REF_NAME is not complete: $RESULTS (skipped: it waited for another, or the pull request had built it). $RUN. Whoever lacks a file stays on the version before. A job no runner took is started again by itself; otherwise: gh run rerun $GITHUB_RUN_ID --failed --repo $GITHUB_REPOSITORY"
           fi

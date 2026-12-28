@@ -1,0 +1,238 @@
+name: Release build
+
+# Builds the files of a release, once. On a version pull request (`vX.Y.Z: ...`
+# or a release/ branch of this repository) both halves run on its head commit,
+# beside CI, and the tag's run of release.yml publishes those very files: the
+# pull request is squashed onto main with the same tree. release.yml calls
+# this workflow only for a half the pull request did not build, and ci-full.yml
+# calls it every night for macOS.
+#
+# The two halves never wait for each other. `Linux and Windows files` and
+# `macOS files` are green only when every build before them was; those names and
+# the artifacts are what scripts/release-build.py looks for.
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      what:
+        description: 'files (Linux and Windows) or macos'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      what:
+        description: 'Which half to build (nothing is published)'
+        required: true
+        type: choice
+        options: [files, macos]
+
+permissions:
+  contents: read
+
+# A new push to the pull request makes the builds of the old one useless.
+concurrency:
+  group: release-build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}-${{ inputs.what }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server (${{ matrix.arch }}, ${{ matrix.os }})
+    if: >-
+      inputs.what == 'files'
+      || (github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (startsWith(github.head_ref, 'release/')
+      || (startsWith(github.event.pull_request.title, 'v') && contains(github.event.pull_request.title, ': '))))
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            os: linux-gnu
+            runner: ubuntu-24.04
+          - arch: aarch64
+            os: linux-gnu
+            runner: ubuntu-24.04-arm
+          - arch: x86_64
+            os: windows
+            runner: windows-2025
+          - arch: aarch64
+            os: windows
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      # the head itself, not GitHub's test merge: BUILD.json names it
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # no cache: a release is compiled from its sources
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Build, start and package
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)"
+          cargo build --release
+          if [ "$OS" = windows ]; then
+            scripts/start-check.sh target/release/opensips-lsp.exe "$version" tests/grammar/constructs.cfg
+            # zip: what Windows users (and Explorer) expect
+            7z a -tzip "opensips-lsp-v$version-$ARCH-windows.zip" ./target/release/opensips-lsp.exe >/dev/null
+          else
+            scripts/start-check.sh target/release/opensips-lsp "$version" tests/grammar/constructs.cfg
+            tar -C target/release -czf "opensips-lsp-v$version-$ARCH-$OS.tar.gz" opensips-lsp
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-${{ matrix.arch }}-${{ matrix.os }}
+          path: |
+            opensips-lsp-*.tar.gz
+            opensips-lsp-*.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  files:
+    name: Linux and Windows files
+    needs: [server]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+      # what the tag will be refused for shows on the pull request already
+      - name: The version files agree, and the changelog describes the release
+        run: |
+          set -euo pipefail
+          version="$(scripts/release-version.sh)"
+          scripts/release-notes.sh "$version" client/CHANGELOG.md
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-*
+          path: dist
+          merge-multiple: true
+      - name: Package the extension for each platform, and without a server
+        run: |
+          scripts/package-extension.sh dist "$TAG" \
+            "linux-x64 x86_64 linux-gnu" "linux-arm64 aarch64 linux-gnu" \
+            "win32-x64 x86_64 windows" "win32-arm64 aarch64 windows" universal
+          python3 -I scripts/release-build.py describe --what files --tag "$TAG" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  # Hosted macOS runners are sometimes not acquired for an hour or more
+  # (rerun-not-acquired.yml asks again), so nothing but the macOS files waits
+  # for this job. `minos` is the oldest macOS the binary runs on: v0.28.1's
+  # assets report 11.0 (arm64) and 10.12 (x86_64), and the build sets it
+  # instead of leaving it to the toolchain's default.
+  macos-server:
+    name: macOS server (${{ matrix.arch }})
+    if: >-
+      inputs.what == 'macos'
+      || (github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (startsWith(github.head_ref, 'release/')
+      || (startsWith(github.event.pull_request.title, 'v') && contains(github.event.pull_request.title, ': '))))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: macos-26
+            minos: "11.0"
+            target: aarch64-apple-darwin
+          # GitHub retired the Intel macos-13 runners, so this one is
+          # cross-compiled on the arm64 runner
+          - arch: x86_64
+            runner: macos-26
+            minos: "10.12"
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.minos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --target "$TARGET"
+      - name: The binary names the oldest macOS it runs on
+        run: |
+          set -euo pipefail
+          build="$(xcrun vtool -show-build "target/$TARGET/release/opensips-lsp")"
+          echo "$build"
+          # arm64 writes `minos`, x86_64 below 10.14 writes `version`
+          found="$(echo "$build" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')"
+          [ "$found" = "$MACOSX_DEPLOYMENT_TARGET" ] || {
+            echo "::error::the binary requires macOS $found, expected $MACOSX_DEPLOYMENT_TARGET"
+            exit 1
+          }
+      - name: Start and package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)"
+          if [ "$ARCH" = aarch64 ]; then
+            scripts/start-check.sh "target/$TARGET/release/opensips-lsp" "$version" tests/grammar/constructs.cfg
+          else
+            echo "::notice::the x86_64 server is not started: no Intel Mac runs it here"
+          fi
+          tar -C "target/$TARGET/release" -czf "opensips-lsp-v$version-$ARCH-darwin.tar.gz" opensips-lsp
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-server-${{ matrix.arch }}
+          path: opensips-lsp-*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  macos-files:
+    name: macOS files
+    needs: [macos-server]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: macos-server-*
+          path: dist
+          merge-multiple: true
+      - name: Package the extension for each platform
+        run: |
+          set -euo pipefail
+          tag="v$(scripts/release-version.sh)"
+          scripts/package-extension.sh dist "$tag" \
+            "darwin-arm64 aarch64 darwin" "darwin-x64 x86_64 darwin"
+          python3 -I scripts/release-build.py describe --what macos --tag "$tag" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files-macos
+          path: dist/
+          if-no-files-found: error

@@ -1,7 +1,7 @@
 //! The ignore entries osv-scanner reads.
 //!
 //! `scripts/gate.sh npm-audit` runs osv-scanner over every tracked
-//! JavaScript lockfile, in CI's npm-audit job and before every push. An
+//! JavaScript lockfile, in CI's hooks job and before every push. An
 //! `[[IgnoredVulns]]` entry in the `osv-scanner.toml` beside a lockfile
 //! filters one advisory out of that scan. osv-scanner stops applying an
 //! entry once its `effectiveUntil` date has passed, and the gate refuses

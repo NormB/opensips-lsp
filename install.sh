@@ -33,9 +33,16 @@ esac
 if [ -n "${OPENSIPS_LSP_RELEASE:-}" ]; then
     TAG="$OPENSIPS_LSP_RELEASE"
 else
-    TAG=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-        | tr ',' '\n' | grep -m1 '"tag_name"' | cut -d'"' -f4)
+    # The newest release that has this machine's server: the macOS files
+    # follow a release, so on a Mac that can be the one before the latest.
+    RELEASES=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=10" | tr ',' '\n')
+    TAG=$(printf '%s\n' "$RELEASES" | grep '"browser_download_url"' \
+        | grep -e "-$ARCH-$OS\.tar\.gz\"" | sed -n 1p | cut -d/ -f8)
     [ -n "$TAG" ] || fail "could not determine the latest release"
+    NEWEST=$(printf '%s\n' "$RELEASES" | grep '"tag_name"' | sed -n 1p | cut -d'"' -f4)
+    if [ "$OS" = darwin ] && [ "$NEWEST" != "$TAG" ]; then
+        say "NOTE: the newest release is $NEWEST, but its macOS files are not out yet; this installs $TAG."
+    fi
 fi
 say "Installing opensips-lsp $TAG for $ARCH ..."
 

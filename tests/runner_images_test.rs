@@ -222,8 +222,8 @@ fn every_workflow_names_fixed_runner_images() {
 fn the_release_builds_both_macos_servers_on_the_fixed_image() {
     let (_, release) = workflows()
         .into_iter()
-        .find(|(name, _)| name == "release.yml")
-        .expect("release.yml must exist");
+        .find(|(name, _)| name == "release-build.yml")
+        .expect("release-build.yml must exist");
     let macos: Vec<String> = runner_labels(&release)
         .into_iter()
         .map(|(_, label)| label)
@@ -255,13 +255,11 @@ fn macos_rows(workflow: &str) -> Vec<String> {
         .collect()
 }
 
-/// CI full builds the release's macOS rows on every push to `main`, and
-/// the release refuses a tag where it did not pass, so a retired image or
-/// a raised minimum macOS version is found there and not by the release's
-/// own build. The rows are written twice; this holds them together, and
-/// to the minimums v0.28.1's assets report.
+/// The night builds the release's own macOS rows, so a retired image or a
+/// raised minimum macOS version is found there and not at a tag. The minimums
+/// are those that v0.28.1's assets report.
 #[test]
-fn ci_full_builds_the_macos_rows_the_release_builds() {
+fn the_night_and_the_release_build_the_same_macos_rows() {
     let all = workflows();
     let text = |wanted: &str| {
         all.iter()
@@ -269,35 +267,42 @@ fn ci_full_builds_the_macos_rows_the_release_builds() {
             .map(|(_, text)| text.clone())
             .unwrap_or_else(|| panic!("{wanted} must exist"))
     };
-    let expected = [
-        "runner: macos-26",
-        "minos: \"11.0\"",
-        "runner: macos-26",
-        "minos: \"10.12\"",
-        "target: x86_64-apple-darwin",
-    ];
+    let build = text("release-build.yml");
     assert_eq!(
-        macos_rows(&text("release.yml")),
-        expected,
-        "release.yml's macOS rows"
+        macos_rows(&build),
+        [
+            "runner: macos-26",
+            "minos: \"11.0\"",
+            "target: aarch64-apple-darwin",
+            "runner: macos-26",
+            "minos: \"10.12\"",
+            "target: x86_64-apple-darwin",
+        ],
+        "release-build.yml's macOS rows"
     );
-    assert_eq!(
-        macos_rows(&text("ci-full.yml")),
-        expected,
-        "ci-full.yml's macOS rows"
-    );
-    let full = text("ci-full.yml");
     assert!(
-        full.contains("MACOSX_DEPLOYMENT_TARGET: ${{ matrix.minos }}")
-            && text("release.yml").contains("MACOSX_DEPLOYMENT_TARGET=\"${{ matrix.minos }}\""),
-        "both builds set the deployment target from the row"
+        build.contains("MACOSX_DEPLOYMENT_TARGET: ${{ matrix.minos }}")
+            && build.contains("[ \"$found\" = \"$MACOSX_DEPLOYMENT_TARGET\" ]"),
+        "the build sets the deployment target from the row, and reads it back"
     );
-    let needs = full
-        .lines()
-        .find(|line| line.trim_start().starts_with("needs: [") && line.contains("ci,"))
-        .expect("the aggregate job's needs line");
+    for caller in ["ci-full.yml", "release.yml"] {
+        let caller_text = text(caller);
+        let (_, call) = caller_text
+            .split_once("\n  macos:\n")
+            .unwrap_or_else(|| panic!("{caller} has a `macos` job"));
+        assert!(
+            call.contains(
+                "    uses: ./.github/workflows/release-build.yml\n    with:\n      what: macos\n"
+            ),
+            "{caller} builds macOS with release-build.yml"
+        );
+        assert!(
+            macos_rows(&caller_text).is_empty(),
+            "{caller} has no rows of its own"
+        );
+    }
     assert!(
-        needs.contains("macos-servers"),
-        "CI full success must wait for the macOS builds: {needs}"
+        text("ci-full.yml").contains("    needs: [ci, macos]\n"),
+        "CI full success must wait for the macOS builds"
     );
 }

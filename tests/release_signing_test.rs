@@ -60,14 +60,21 @@ fn norm(path: &str) -> &str {
     path.strip_prefix("./").unwrap_or(path)
 }
 
-/// The job that runs `gh release create`, without comment lines: a
+/// Whether `text` sends files to a release.
+fn sends(text: &str) -> bool {
+    text.contains("gh release create") || text.contains("gh release upload")
+}
+
+/// The jobs that send files to a release, without comment lines: a
 /// commented-out step must not count as present.
-fn publishing_job(workflow: &str) -> Option<String> {
+fn publishing_jobs(workflow: &str) -> Vec<String> {
     let lines: Vec<&str> = workflow
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect();
-    let jobs_at = lines.iter().position(|l| l.trim_end() == "jobs:")?;
+    let Some(jobs_at) = lines.iter().position(|l| l.trim_end() == "jobs:") else {
+        return Vec::new();
+    };
     let mut jobs: Vec<Vec<&str>> = Vec::new();
     for line in &lines[jobs_at + 1..] {
         if indent(line) == 2 && line.trim_end().ends_with(':') {
@@ -78,8 +85,9 @@ fn publishing_job(workflow: &str) -> Option<String> {
         }
     }
     jobs.into_iter()
-        .find(|job| job.iter().any(|l| l.contains("gh release create")))
         .map(|job| job.join("\n"))
+        .filter(|job| sends(job))
+        .collect()
 }
 
 /// The job's steps, split at the indentation of its first `- ` item.
@@ -174,19 +182,24 @@ fn find_command(steps: &[String], from: usize, prefix: &str) -> Option<(usize, V
     })
 }
 
-/// Every reason the publishing job would publish a release Scorecard
+/// Every reason the first publishing job would publish a release Scorecard
 /// cannot see as signed and attested. Empty means none.
 fn signing_gaps(workflow: &str) -> Vec<String> {
+    match publishing_jobs(workflow).first() {
+        Some(job) => job_gaps(job, SIGNED_BLOB),
+        None => vec!["no job runs `gh release create`".to_string()],
+    }
+}
+
+/// [`signing_gaps`] of one job, which signs the checksum list `blob`.
+fn job_gaps(job: &str, blob: &str) -> Vec<String> {
     let mut gaps: Vec<String> = Vec::new();
-    let Some(job) = publishing_job(workflow) else {
-        return vec!["no job runs `gh release create`".to_string()];
-    };
     if !job.lines().any(|l| l.trim() == "id-token: write") {
         gaps.push("the publishing job does not grant `id-token: write`".to_string());
     }
-    let steps = job_steps(&job);
-    let Some(publish) = steps.iter().position(|s| s.contains("gh release create")) else {
-        return vec!["the publishing job has no `gh release create` step".to_string()];
+    let steps = job_steps(job);
+    let Some(publish) = steps.iter().position(|s| sends(s)) else {
+        return vec!["the publishing job has no step that sends the files".to_string()];
     };
     // Every `gh release` call that sends files: the create, and the
     // upload a rerun takes instead.
@@ -207,19 +220,17 @@ fn signing_gaps(workflow: &str) -> Vec<String> {
     };
 
     if find_command(&steps[..publish], 0, "sha256sum").is_none() {
-        gaps.push(format!(
-            "no step before the publish step writes {SIGNED_BLOB}"
-        ));
+        gaps.push(format!("no step before the publish step writes {blob}"));
     }
-    sent(SIGNED_BLOB, "the checksum list", &mut gaps);
+    sent(blob, "the checksum list", &mut gaps);
 
     // (a) The signature over the checksum list.
     match find_command(&steps[..publish], 0, "cosign sign-blob") {
         None => gaps.push("no step before the publish step runs `cosign sign-blob`".to_string()),
         Some((at, sign)) => {
             let bundle = flag(&sign, "--bundle").unwrap_or_default();
-            if sign.last().map(|s| norm(s)) != Some(SIGNED_BLOB) {
-                gaps.push(format!("`cosign sign-blob` does not sign {SIGNED_BLOB}"));
+            if sign.last().map(|s| norm(s)) != Some(blob) {
+                gaps.push(format!("`cosign sign-blob` does not sign {blob}"));
             }
             if !bundle.ends_with(".sigstore.json") {
                 gaps.push(format!(
@@ -241,10 +252,10 @@ fn signing_gaps(workflow: &str) -> Vec<String> {
                 ),
                 Some((_, verify)) => {
                     if flag(&verify, "--bundle").as_deref() != Some(bundle.as_str())
-                        || verify.last().map(|s| norm(s)) != Some(SIGNED_BLOB)
+                        || verify.last().map(|s| norm(s)) != Some(blob)
                     {
                         gaps.push(format!(
-                            "`cosign verify-blob` does not check `{bundle}` against {SIGNED_BLOB}"
+                            "`cosign verify-blob` does not check `{bundle}` against {blob}"
                         ));
                     }
                     if flag(&verify, "--certificate-oidc-issuer").as_deref() != Some(ACTIONS_ISSUER)
@@ -284,9 +295,9 @@ fn signing_gaps(workflow: &str) -> Vec<String> {
                 .to_string(),
         ),
         (Some(at), Some(id)) => {
-            if !steps[at].lines().any(|l| norm(l.trim()) == SIGNED_BLOB) {
+            if !steps[at].lines().any(|l| norm(l.trim()) == blob) {
                 gaps.push(format!(
-                    "the attestation's subject-path does not name {SIGNED_BLOB}"
+                    "the attestation's subject-path does not name {blob}"
                 ));
             }
             let output = format!("steps.{id}.outputs.bundle-path");
@@ -335,13 +346,23 @@ fn signing_gaps(workflow: &str) -> Vec<String> {
 
 #[test]
 fn the_release_publishes_a_verified_signature_and_provenance_asset() {
-    let gaps = signing_gaps(&workflow("release.yml"));
-    assert!(
-        gaps.is_empty(),
-        "release.yml would publish a release that Scorecard's Signed-Releases \
-         check scores 0:\n  {}",
-        gaps.join("\n  ")
+    let jobs = publishing_jobs(&workflow("release.yml"));
+    // the macOS files follow with a list of their own, held to the same rules
+    let lists = [SIGNED_BLOB, "SHA256SUMS-macos.txt"];
+    assert_eq!(
+        jobs.len(),
+        lists.len(),
+        "the jobs that send files to a release"
     );
+    for (job, blob) in jobs.iter().zip(lists) {
+        let gaps = job_gaps(job, blob);
+        assert!(
+            gaps.is_empty(),
+            "release.yml would publish files that Scorecard's Signed-Releases \
+             check does not see as signed ({blob}):\n  {}",
+            gaps.join("\n  ")
+        );
+    }
 }
 
 // ---------------------------------------------------------------------

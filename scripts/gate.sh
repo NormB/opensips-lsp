@@ -16,7 +16,7 @@
 #                            lockfile, client/package-lock.json among them:
 #                            a known vulnerability fails it, and so does an
 #                            osv-scanner.toml ignore entry that matches
-#                            nothing; CI's npm-audit job runs this
+#                            nothing; CI's hooks job runs this
 #   scripts/gate.sh osv-scanner-pin
 #                            prints the osv-scanner release the gate runs
 #                            and the sha256 CI checks its download against

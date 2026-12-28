@@ -121,7 +121,7 @@ fn the_release_workflow_runs_the_gate() {
     )
     .expect("release.yml");
     let (_, verify) = yml.split_once("\n  verify:").expect("a `verify` job");
-    let verify = verify.split("\n  server:").next().unwrap_or(verify);
+    let verify = verify.split("\n  ci:").next().unwrap_or(verify);
     assert!(
         verify.contains("scripts/release-notes.sh \"$tag\" client/CHANGELOG.md"),
         "the verify job does not run scripts/release-notes.sh on the tag"

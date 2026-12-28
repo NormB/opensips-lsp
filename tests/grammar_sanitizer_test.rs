@@ -37,7 +37,7 @@ fn job(ci: &str, name: &str) -> String {
 #[test]
 fn ci_plants_a_fault_then_checks_the_grammar_under_the_sanitizers() {
     let ci = read(".github/workflows/ci.yml");
-    let job = job(&ci, "grammar-sanitizers");
+    let job = job(&ci, "editors");
     let plant = job
         .find("scripts/grammar-sanitize.sh plant tree-sitter-opensips")
         .expect("the job does not prove the sanitizers catch a planted fault");
@@ -88,8 +88,8 @@ fn ci_success_waits_for_the_sanitizer_job() {
         .find(|l| l.trim_start().starts_with("needs:"))
         .expect("ci-success has no needs");
     assert!(
-        needs.contains("grammar-sanitizers"),
-        "ci-success does not wait for grammar-sanitizers: {needs}"
+        needs.contains("editors"),
+        "ci-success does not wait for the sanitizers' job: {needs}"
     );
 }
 

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# scripts/nightly-issue.sh failed|passed
+# scripts/report-issue.sh failed|passed <title> <text>
 #
-# The one open issue "Nightly CI full failed". `failed` opens it, or adds
-# the run to it once: a run that is re-run and fails again adds nothing.
-# `passed` closes it, naming the run that passed. ci-full.yml runs it with
-# GITHUB_REPOSITORY, GITHUB_SHA and RUN (the run's address) set.
-# tests/nightly_issue_test.rs drives it.
+# Keeps one open issue for something that failed and that nothing waits for,
+# so that it is seen. `failed` opens the issue <title>, or adds <text> to it
+# once: a run that is re-run and fails again adds nothing. `passed` closes it
+# with <text>. <text> is one line and names the run. ci-full.yml runs it for
+# the night and release.yml for the macOS files, with GITHUB_REPOSITORY set.
+# tests/report_issue_test.rs drives it.
 set -euo pipefail
 
-title="Nightly CI full failed"
+usage="usage: scripts/report-issue.sh failed|passed <title> <text>"
+[ $# -eq 3 ] || { echo "$usage" >&2; exit 2; }
+title="$2" body="$3"
 
 open_issue() {
   gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number,title \
@@ -16,9 +19,8 @@ open_issue() {
 }
 
 number="$(open_issue)"
-case "${1:-}" in
+case "$1" in
   failed)
-    body="The nightly CI full run on $GITHUB_SHA failed: $RUN"
     if [ -z "$number" ]; then
       gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
     elif gh issue view "$number" --repo "$GITHUB_REPOSITORY" --json body,comments \
@@ -30,10 +32,10 @@ case "${1:-}" in
     ;;
   passed)
     [ -n "$number" ] || { echo "no open issue"; exit 0; }
-    gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "CI full passed on $GITHUB_SHA: $RUN"
+    gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "$body"
     ;;
   *)
-    echo "usage: scripts/nightly-issue.sh failed|passed" >&2
+    echo "$usage" >&2
     exit 2
     ;;
 esac

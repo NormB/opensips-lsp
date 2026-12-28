@@ -55,6 +55,9 @@ Code. It prints what it did; if something is missing (for example the
 
 1. Open <https://github.com/NormB/opensips-lsp/releases/latest> in a
    browser.
+   On a Mac: the macOS files are added a little after the others. If they
+   are not there yet, take those of the release before; the script of
+   Option B does that by itself.
 2. Download two files from the **Assets** list:
    - `opensips-lsp-ext-…-linux-x64.vsix`, or the one that ends in
      your platform: `linux-arm64`, `darwin-x64`, `darwin-arm64`,
