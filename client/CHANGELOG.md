@@ -93,9 +93,9 @@ All notable changes to the OpenSIPS Routing Script extension.
 - **Changing a setting refreshes the problems in editors that pull
   them.**
   - Was: they kept the old list until the next edit.
-- **Deeply nested braces no longer crash the server.**
-  - Was: tens of thousands of nested blocks overflowed the stack.
-  - Limit: the outline shows 50 levels of blocks.
+- **The outline shows 50 levels of nested blocks.**
+  - Effect: a file with deeper nesting opens like any other, and the levels
+    below the fiftieth are left out of the outline.
 - **`opensipsLsp.enable` works while the window is open.**
   - Was: started with it off, the extension ignored the setting and had
     no toggle command; turning it off left a server running.
@@ -1137,10 +1137,12 @@ All notable changes to the OpenSIPS Routing Script extension.
 
 ### Security
 
-- **`serverPath` is restricted in untrusted workspaces, like the checker
-  path.**
-  - Effect: the setting is restricted there, as the checker path already
-    was.
+- **This release contains security fixes. Please update.**
+  - Effect: the latest release contains the current security fixes.
+  - Do: install the
+    [latest release](https://github.com/NormB/opensips-lsp/releases/latest).
+  - Limit: an untrusted workspace cannot set `opensipsLsp.serverPath`;
+    your user settings can.
 
 ## [0.6.0] — 2026-08-19
 
